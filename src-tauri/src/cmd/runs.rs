@@ -16,7 +16,7 @@ use crate::pipeline::actor::{run_actor, run_payload, ActorContext};
 use crate::pipeline::definition::PipelineDefinition;
 use crate::pipeline::engine::{RunCommand, RunState, RunStatus};
 use crate::pipeline::validate::validate;
-use crate::platform::cli_find::find_cli;
+use crate::platform::cli_find::{cli_name, find_cli};
 use crate::store::{now_ms, GateResultRow, RunRow};
 
 #[derive(Debug, Deserialize)]
@@ -129,7 +129,7 @@ pub fn start_run(
             "requirement is empty",
         ));
     }
-    if !matches!(req.agent_id.as_str(), "claude" | "codex") {
+    if !matches!(req.agent_id.as_str(), "claude" | "codex" | "deepseek") {
         return Err(AppError::new(
             ErrorCode::AgentNotFound,
             format!("unknown agent: {}", req.agent_id),
@@ -194,7 +194,7 @@ pub fn start_run(
                 .with_details(json!({"files": missing})),
         );
     }
-    if find_cli(&req.agent_id, None).is_none() {
+    if find_cli(cli_name(&req.agent_id), None).is_none() {
         return Err(AppError::new(
             ErrorCode::AgentNotFound,
             format!("agent CLI not found: {}", req.agent_id),

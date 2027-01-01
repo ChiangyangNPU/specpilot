@@ -57,6 +57,7 @@ impl Default for SettingsDto {
         let mut agents = std::collections::BTreeMap::new();
         agents.insert("claude".into(), AgentSettingsDto::default());
         agents.insert("codex".into(), AgentSettingsDto::default());
+        agents.insert("deepseek".into(), AgentSettingsDto::default());
         Self {
             agents,
             skill_source: None,
@@ -225,6 +226,10 @@ mod tests {
         assert_eq!(s.mirror_order[0].branch, "master");
         assert_eq!(s.mirror_order[1].branch, "main");
         assert_eq!(s.appearance.editor_font_size, 13);
-        assert!(s.agents.contains_key("claude") && s.agents.contains_key("codex"));
+        assert!(
+            s.agents.contains_key("claude")
+                && s.agents.contains_key("codex")
+                && s.agents.contains_key("deepseek")
+        );
     }
 }

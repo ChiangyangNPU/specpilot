@@ -10,6 +10,14 @@ const FIXED_CANDIDATES_UNIX: &[&str] = &[
     "~/.npm-global/bin",
 ];
 
+/// agent id → 可执行文件名。DeepSeek Harness 的命令是 `dsh`，其余 agent 与 id 同名。
+pub fn cli_name(agent_id: &str) -> &str {
+    match agent_id {
+        "deepseek" => "dsh",
+        other => other,
+    }
+}
+
 /// PATH 中可执行文件查找（Windows 上按 PATHEXT 后缀展开）。
 pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
     let mut exts: Vec<String> = if cfg!(windows) {
@@ -141,5 +149,28 @@ mod tests {
         // 自带扩展名的名称仍按原名直接匹配
         let exact = find_cli("fakeclaude.cmd", Some(&path)).unwrap();
         assert_eq!(exact.file_name().unwrap(), "fakeclaude.cmd");
+    }
+
+    #[test]
+    fn cli_name_maps_deepseek_to_dsh() {
+        assert_eq!(cli_name("deepseek"), "dsh");
+        assert_eq!(cli_name("claude"), "claude");
+        assert_eq!(cli_name("codex"), "codex");
+        // 查找时按映射后的名字命中
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("dsh");
+        std::fs::write(&bin, "#!/bin/sh\necho dsh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(dir.path().join("dsh.cmd"), "@echo off\r\necho dsh\r\n").unwrap();
+        }
+        let path = dir.path().to_string_lossy().to_string();
+        assert!(find_cli(cli_name("deepseek"), Some(&path)).is_some());
+        assert!(find_cli("deepseek", Some(&path)).is_none());
     }
 }

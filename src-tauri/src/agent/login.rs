@@ -125,6 +125,72 @@ pub fn resolve_codex_login(
     cli
 }
 
+/// dsh 没有 `login status` 可查，按 headless 的凭据解析顺序看本地来源：
+/// 启动环境 `DEEPSEEK_API_KEY` → `$DSH_HOME/.env` → 已保存凭据 `.credentials.yaml`
+/// （`refs` 下任一非空密钥，含 CC Switch 写入的自定义供应商密钥；或 DeepSeek 账号登录记录）。
+/// SpecPilot 运行时叠加恢复 patch，已保存凭据对 headless 任务同样生效，所以任一来源存在即视为已登录。
+pub fn resolve_dsh_login(
+    credentials_yaml: Option<&str>,
+    dotenv: Option<&str>,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> LoginState {
+    let has_key = env_lookup("DEEPSEEK_API_KEY")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if has_key || dotenv.is_some_and(|t| dotenv_has_key(t, "DEEPSEEK_API_KEY")) {
+        return LoginState::Yes;
+    }
+    match credentials_yaml {
+        Some(doc) if dsh_credentials_have_login(doc) => LoginState::Yes,
+        // 已安装但找不到任何凭据来源
+        _ => LoginState::No,
+    }
+}
+
+/// `.env` 文本里 `KEY=` 的值非空（忽略注释行）。
+fn dotenv_has_key(text: &str, key: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim();
+        if line.starts_with('#') {
+            return false;
+        }
+        line.split_once('=')
+            .map(|(k, v)| {
+                k.trim() == key && !v.trim().trim_matches('"').trim_matches('\'').is_empty()
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// 文本级检查 `.credentials.yaml`：`refs` 段有非空值，或 `records` 段有 DeepSeek 账号记录。
+/// 不引入 YAML 解析器，也不读取具体的值。
+fn dsh_credentials_have_login(yaml: &str) -> bool {
+    let mut section = String::new();
+    for raw in yaml.lines() {
+        let line = raw.trim_end();
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with([' ', '\t']) {
+            section = trimmed.split(':').next().unwrap_or("").trim().to_string();
+            continue;
+        }
+        match section.as_str() {
+            "refs" => {
+                if let Some((_, v)) = trimmed.split_once(':') {
+                    if !v.trim().is_empty() {
+                        return true;
+                    }
+                }
+            }
+            "records" if trimmed.starts_with("deepseek-account-platform/") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +312,48 @@ experimental_bearer_token = "sk-test"
         assert!(is_auth_error("authentication_error: invalid api key"));
         assert!(!is_auth_error("file not found"));
         assert_eq!(AUTH_ERROR_PATTERNS.len(), 7);
+    }
+
+    #[test]
+    fn dsh_login_from_env_dotenv_or_stored_credentials() {
+        // 启动环境里的 DEEPSEEK_API_KEY
+        assert_eq!(
+            resolve_dsh_login(None, None, |k| (k == "DEEPSEEK_API_KEY")
+                .then(|| "sk-x".to_string())),
+            LoginState::Yes
+        );
+        // $DSH_HOME/.env
+        assert_eq!(
+            resolve_dsh_login(None, Some("# comment\nDEEPSEEK_API_KEY=sk-env\n"), |_| None),
+            LoginState::Yes
+        );
+        assert_eq!(
+            resolve_dsh_login(None, Some("DEEPSEEK_API_KEY=\"\"\nOTHER=1\n"), |_| None),
+            LoginState::No
+        );
+        // 已保存凭据：refs 下的密钥（CC Switch 写入）或账号登录记录
+        let cc_switch = "version: 1\nrefs:\n  CC_SWITCH_DSH_CC_SWITCH_DEEP_SEEK: sk-cc\n";
+        assert_eq!(
+            resolve_dsh_login(Some(cc_switch), None, |_| None),
+            LoginState::Yes
+        );
+        let account =
+            "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: oauth\n";
+        assert_eq!(
+            resolve_dsh_login(Some(account), None, |_| None),
+            LoginState::Yes
+        );
+        // 文件存在但没有可用凭据 / 文件不存在
+        assert_eq!(
+            resolve_dsh_login(Some("version: 1\nrefs:\nrecords:\n"), None, |_| None),
+            LoginState::No
+        );
+        assert_eq!(resolve_dsh_login(None, None, |_| None), LoginState::No);
+        // 空值不算
+        assert_eq!(
+            resolve_dsh_login(None, None, |k| (k == "DEEPSEEK_API_KEY")
+                .then(|| "  ".to_string())),
+            LoginState::No
+        );
     }
 }

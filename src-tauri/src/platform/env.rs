@@ -39,6 +39,9 @@ const CODEX_VARS: &[&str] = &[
     "CODEX_HOME",
 ];
 
+/// DeepSeek Harness（dsh）：API 密钥与 home 目录（`DSH_HOME`，默认 `~/.dsh`）。
+const DEEPSEEK_VARS: &[&str] = &["DEEPSEEK_API_KEY", "DSH_HOME"];
+
 fn matches_list(name: &str, list: &[&str]) -> bool {
     list.iter()
         .any(|allowed| allowed.eq_ignore_ascii_case(name))
@@ -57,6 +60,7 @@ fn allowed(name: &str, agent_id: &str) -> bool {
     match agent_id {
         "claude" => matches_list(name, CLAUDE_VARS),
         "codex" => matches_list(name, CODEX_VARS),
+        "deepseek" => matches_list(name, DEEPSEEK_VARS),
         _ => false,
     }
 }

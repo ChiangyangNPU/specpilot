@@ -13,7 +13,7 @@
 | 数据库 | SQLite（rusqlite 0.44，`bundled` 特性，WAL 模式，连接由单一 DB 线程持有） | 零服务、单文件、可查询；bundled 让 Windows 免装 SQLite；`Connection` 非 `Sync`，用专用线程 + mpsc 串行访问并设 `busy_timeout`（6.3，评审 P1-4），不引入异步数据库库 |
 | 前端状态 | zustand 5（8 个 store 切片，见 4.2） | 轻量、无样板代码；流式事件批处理在 store 层集中实现 |
 | 编辑器与终端 | CodeMirror 6、xterm.js 5 | constitution 指定 |
-| Agent 接入 | 本机 `claude` / `codex` 子进程，以 CLI 结构化输出流为唯一协议 | 不内置模型、不直连 API、不保存凭证 |
+| Agent 接入 | 本机 `claude` / `codex` / `dsh`（DeepSeek Harness）子进程，以 CLI 结构化输出流为唯一协议 | 不内置模型、不直连 API、不保存凭证 |
 | Git 操作 | shell out 到 `git` CLI（不引入 git2） | 外部依赖仅 git；避免 libgit2 在 Windows 的构建差异与凭据行为差异 |
 | 进程树管理 | process-wrap 11（Unix 进程组 + Windows Job Object） | 一套 API 覆盖两平台"杀整棵进程树"，`kill-on-drop` 作崩溃兜底 |
 | pty | portable-pty 0.9 | macOS 与 Windows ConPTY 统一 API |
@@ -110,7 +110,7 @@ flowchart TB
     end
     LIB -- "invoke（command）" --> CMDS
     EMIT -- "emit（event）" --> LIB
-    AG -- "子进程 stream-json / JSONL" --> CLI["claude / codex CLI"]
+    AG -- "子进程 stream-json / JSONL" --> CLI["claude / codex / dsh CLI"]
     SK -- "git clone / fetch" --> MIR["Gitee / GitHub 镜像"]
     GX -- "git 命令" --> GIT["git CLI"]
     WS -- "读写 / 监听" --> FS["项目目录或 worktree"]
@@ -130,7 +130,7 @@ flowchart TB
 | `events.rs` | 统一事件发射（命名、载荷、seq） | FR-3、FR-8、FR-11 |
 | `app_state.rs` | 服务装配、启动恢复、退出清理 | FR-8、NFR-4 |
 | `platform/` | 路径规范化与边界（含 Windows 规则 4.9.6）、换行、环境变量策略、进程树、shell 选择、CLI 发现、沙箱能力矩阵（4.3.6） | FR-2、NFR-1、NFR-3 |
-| `agent/` | `AgentAdapter` trait、claude / codex 适配、`AgentEvent` 解析、spawn / resume / cancel、登录态探测（`login.rs`） | FR-2、FR-3、FR-8 |
+| `agent/` | `AgentAdapter` trait、claude / codex / dsh（`dsh.rs`）适配与按 agent 分派的 `Parser`、`AgentEvent` 解析、spawn / resume / cancel、登录态探测（`login.rs`） | FR-2、FR-3、FR-8 |
 | `pipeline/` | 定义类型与校验、模板渲染、提示词组装与输入清单、状态块解析、引擎（RunActor）、内置定义 | FR-8、FR-9 |
 | `gate/` | Markdown 结构解析、声明式门禁评估、06 报告解析与 BLOCKED 回写 | FR-8、FR-9、FR-11 |
 | `commands/` | 命令运行器（流式、退出码、超时）、项目命令探测 | FR-8、FR-9、FR-11 |
@@ -572,15 +572,23 @@ pub enum ToolKind { ReadFile, WriteFile, Command, Other }
 
 两家通用参数：claude `--print --output-format stream-json --include-partial-messages --session-id <uuid>`（续聊改为 `--resume <uuid>`）、`--model <m>`；codex `exec --json --skip-git-repo-check -C <cwd> -o <app_data>/logs/<logKey>/<process_run_id>.last.txt -`（续聊为 `exec resume <sid> --json --skip-git-repo-check -C <cwd> -o … -`）、`--model <m>`。`Isolation::ContextDir` 不追加任何受限开关（评审 P1-6：`--restricted` 会忽略用户 settings.json，apiKeyHelper、BASE_URL 等网关配置随之失效，副作用大于收益）；codex 在 context_dir 下仍是 workspace-write（写限隔离目录）。
 
+dsh（DeepSeek Harness）参数：`dsh headless --patch <app_data>/dsh/headless.patch.yml --json [--session-id <sid>] --permission-mode <preset> -`，prompt 由末尾 `-` 读 stdin，工作目录取进程 cwd。要点（0.4.0-rc 实机核实）：
+- **凭据**：headless profile 默认禁用凭据存储 / authorization / DeepSeek account，只用启动环境里的密钥。patch 叠加这三项 `disabled: false` 以使用 GUI 或 CC Switch 保存的登录（dsh-headless README「凭据」列出的正式方式）；patch 文件由 `dsh::ensure_patch_file` 在 `<app_data>/dsh/` 写出，内容变化时才重写。
+- **模型**：没有 `--model` 参数，经 patch 覆盖 `agent-default-model`；`--patch` 对 `config` 是整体替换，必须连同 provider 一起给出。约定设置里填 `provider/model` 指定自定义供应商（如 CC Switch 写入的 `cc-switch-deep-seek/deepseek-flash`），只填模型名则用出厂默认 `deepseek-official`。模型名只取第一行并加引号，杜绝向 patch 注入条目。
+- **参数顺序**：`--patch` 是 dsh 启动器层的 flag，必须排在 `--json` 等 app 参数之前，否则被当作 app 的未知选项（exit 1）。
+- **会话**：新会话不传 id，由 `session` 事件回报 `session-<uuid>`；续聊 `--session-id <sid>`，未知 id 在运行前失败（`error` 事件、exit 1、无 `final`）。
+- **权限**：`workspace_auto` → `--permission-mode workspace-write`，`full_auto` → `danger-full-access`。headless 没有审批通道，越权升级得到 `SANDBOX_ESCALATION_UNAVAILABLE` 而不会挂起。
+- **事件流**：按行 JSON，`session` 开头、`final` 收口，其间 `status` / `text` / `thinking` / `tool_call` / `tool_result`；文本在步骤提交时整块到达。`final.reason.kind == completed` → `Completed`，否则 `Error`（鉴权错误映射 `AGENT_NOT_LOGGED_IN`）；轮次外失败只有 `error` 事件。文件变更只在 `tool_result.status == completed` 时记为 `FileChange`（沙箱拒绝的写入不算）。
+
 #### 4.3.7 CLI 跨平台发现与探测
 
 1. 设置中显式路径（`agents.<id>.path`），优先级最高。
-2. `which::which("claude")` / `which("codex")`：在 PATH 中查找；Windows 上按 PATHEXT 依次尝试 `.COM`、`.EXE`、`.CMD` 等（已核实 which 源码）。
+2. `which::which("claude")` / `which("codex")` / `which("dsh")`：在 PATH 中查找；Windows 上按 PATHEXT 依次尝试 `.COM`、`.EXE`、`.CMD` 等（已核实 which 源码）。agent id 到命令名的映射见 `cli_find::cli_name`（`deepseek` → `dsh`）；Windows 上不再把 npm 生成的无扩展名 sh shim 当作可执行文件（`is_file()` 为真却报 os error 193）。
 3. npm 全局 bin：`npm config get prefix`（3s 超时）→ `<prefix>/bin/<name>`（macOS）或 `<prefix>/<name>.cmd`（Windows）。
 4. 固定候选：`/usr/local/bin`、`/opt/homebrew/bin`、`~/.local/bin`、`~/.npm-global/bin`、`%APPDATA%\npm\<name>.cmd`。
 5. 取第一个存在且可执行者；执行 `.cmd` 依赖 Rust std 对批处理的内建转义（BatBadBut 缓解，VA-7），prompt 走 stdin 故用户文本不进 argv。
 
-探测（`AgentService::detect_all`，评审 P2-17）："版本 + 登录态"共 4 个子进程**并行**执行，共享同一个 5s deadline（`tokio::time::timeout` 包住整组），到点未返回的项 `login = unknown`、`version = null` 并在后台重试一次；因此 AC-2.1 的 5s 预算不受单个慢 CLI 拖累。版本：`<exe> --version` 解析版本号。登录态（`agent/login.rs`，需求方本机已实测定案）：claude 执行 `claude auth status --json`，解析 JSON 的 `loggedIn` 布尔值；codex 执行 `codex login status`，输出为纯文本 "Not logged in" 或 "Logged in using …" 且**退出码恒为 0**，必须解析文本（以 "Logged in" 开头且不含 "Not logged in" 为已登录），不能信退出码。枚举：`login: 'yes' | 'no' | 'unknown'`（已核实 VA-6）。结果缓存到 `agents_status` 表，选择器显示"未检测到 / 未登录 / 版本号"。
+探测（`AgentService::detect_all`，评审 P2-17）："版本 + 登录态"共 4 个子进程**并行**执行，共享同一个 5s deadline（`tokio::time::timeout` 包住整组），到点未返回的项 `login = unknown`、`version = null` 并在后台重试一次；因此 AC-2.1 的 5s 预算不受单个慢 CLI 拖累。版本：`<exe> --version` 解析版本号。登录态（`agent/login.rs`，需求方本机已实测定案）：claude 执行 `claude auth status --json`，解析 JSON 的 `loggedIn` 布尔值；codex 执行 `codex login status`，输出为纯文本 "Not logged in" 或 "Logged in using …" 且**退出码恒为 0**，必须解析文本（以 "Logged in" 开头且不含 "Not logged in" 为已登录），不能信退出码。dsh 没有 `login status` 可查，不起子进程，按 headless 的凭据来源判定：启动环境 `DEEPSEEK_API_KEY` → `$DSH_HOME/.env` → `~/.dsh/.credentials.yaml`（`refs` 下任一非空密钥，含 CC Switch 写入的自定义供应商密钥；或 DeepSeek 账号登录记录），文本级检查、不读取具体值。枚举：`login: 'yes' | 'no' | 'unknown'`（已核实 VA-6）。结果缓存到 `agents_status` 表，选择器显示"未检测到 / 未登录 / 版本号"。
 
 ### 4.4 流水线引擎
 
@@ -1178,7 +1186,7 @@ pub struct CommandResult { pub exit_code: Option<i32>, pub duration: Duration, p
 
 - i18n：`src/i18n/zh-CN.ts` 导出 `as const` 文案树，`t(key, params)` 类型安全；组件内不出现中文字面量，`scripts/check-i18n.mjs` 在 CI 扫描 JSX 文本节点；**后端只返回错误码 / 状态码与结构化参数**（`AppError.code`、`Problem.code`、`SkipCode`、`ValidationError.code`、`attention.kind`），中文文案全部在前端：`t('error.<code>')`、`t('gate.<code>', params)`、`t('skip.<code>', params)`（需求方裁定 9，评审 P1-14）；唯一例外是写进项目文档的 `DOC_BLOCKED_ACCEPTED` 常量（4.4.9）。`check-i18n.mjs` 同时断言 `ErrorCode` / `Problem.code` / `SkipCode` 的每个取值都在 i18n 树里有键（评审 P2-2）。`en-US.ts` 以 `typeof zhCN` 约束，v1 显示"English（即将支持）"。
 - 主题：`data-theme` 属性加 `tokens.css` 变量（system 时监听 `prefers-color-scheme`），切换立即生效。
-- 设置结构：`agents{claude, codex}`（model、permission、path）、`skill_source{kind, url, branch, dir}`、`mirror_order[]`、`appearance{theme, editorFontSize}`、`general{maxParallel}`、`language`；修改即 `update_settings`。
+- 设置结构：`agents{claude, codex, deepseek}`（model、permission、path；dsh 的 model 可写 `provider/model`）、`skill_source{kind, url, branch, dir}`、`mirror_order[]`、`appearance{theme, editorFontSize}`、`general{maxParallel}`、`language`；修改即 `update_settings`。
 - 快捷键：单一 `lib/hotkeys.ts` 注册表（与 SRS 3.2 一致）：Ctrl+Enter 发送、Ctrl+. 停止、Ctrl+S 保存、Ctrl+W 关闭 Tab、Ctrl+K 快速打开、Ctrl+反引号 终端、Ctrl+, 设置、Esc 关闭弹层。
 - 三态：`AsyncState<T> = { status: 'idle' 或 'loading' 或 'success' 或 'error', data?, error? }`；`<AsyncBadge>`（进行中）、`<ErrorCard>`（失败，带重试与错误码文案）、`<EmptyState>`（空态，文案来自 i18n）；所有 store 异步动作都写入 `AsyncState`，vitest 校验每个异步字段的类型。
 
@@ -1513,7 +1521,7 @@ erDiagram
 | settings | key | TEXT | PK | 键：`agents`、`skill_source`、`mirror_order`、`appearance`、`general`、`language` |
 | settings | value_json | TEXT | NOT NULL | JSON 文档，结构见 4.10.4 |
 | settings | updated_at | INTEGER | | |
-| agents_status | agent_id | TEXT | PK | claude / codex |
+| agents_status | agent_id | TEXT | PK | claude / codex / deepseek |
 | agents_status | exe_path、version、login_state、sandbox | TEXT | | 探测缓存；`login_state` 取 yes / no / unknown；`sandbox` 取 available / unavailable（4.3.6） |
 | agents_status | checked_at | INTEGER | | |
 | skill_sources | id | INTEGER | PK | |
@@ -1825,7 +1833,7 @@ pub struct AppError {
 
 ```ts
 // ---- 枚举（后端序列化为这些字符串）----
-type AgentId = 'claude' | 'codex';
+type AgentId = 'claude' | 'codex' | 'deepseek';
 type PermissionMode = 'workspace_auto' | 'full_auto';
 type LoginState = 'yes' | 'no' | 'unknown';
 type SandboxCapability = 'available' | 'unavailable';
@@ -1961,7 +1969,7 @@ specpilot/
 │   │   ├── main.rs、lib.rs、app_state.rs、error.rs、events.rs、redact.rs、logging.rs
 │   │   ├── cmd/                      # projects、agents、chat、skill、pipelines、runs、workspace、git、terminal、settings
 │   │   ├── platform/                 # paths（含 Windows 规范）、eol、env、proc、shell、cli_find、sandbox、windows（Job Object 辅助）
-│   │   ├── agent/                    # mod、event、claude、codex、spawn、login
+│   │   ├── agent/                    # mod（Parser 分派）、event、claude、codex、dsh、spawn、login
 │   │   ├── pipeline/                 # definition、validate、preflight、template、prompt、status_block、engine、actor、builtin
 │   │   ├── gate/                     # markdown、spec、coverage、report（含 DOC_BLOCKED_ACCEPTED）、evaluate
 │   │   ├── commands/                 # runner、detect

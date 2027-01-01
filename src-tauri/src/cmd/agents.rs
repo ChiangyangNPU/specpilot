@@ -1,5 +1,5 @@
 //! Agent 探测 commands：list_agents / refresh_agents / set_agent_settings。
-//! 跨平台发现 CLI、版本、登录态（claude JSON / codex 文本，VA-6）与沙箱能力。
+//! 跨平台发现 CLI、版本、登录态（claude JSON / codex 文本 / dsh 本地凭据，VA-6）与沙箱能力。
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -7,10 +7,12 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::agent::login::{parse_claude_login, parse_codex_login, resolve_codex_login, LoginState};
+use crate::agent::login::{
+    parse_claude_login, parse_codex_login, resolve_codex_login, resolve_dsh_login, LoginState,
+};
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::platform::cli_find::find_cli;
+use crate::platform::cli_find::{cli_name, find_cli};
 use crate::platform::env::{build_agent_env, current_env};
 use crate::platform::proc::without_console;
 use crate::platform::sandbox::{capability_current, SandboxCapability};
@@ -119,6 +121,19 @@ fn login_str(l: LoginState) -> String {
     }
 }
 
+fn not_installed(agent_id: &str) -> AgentStatusDto {
+    AgentStatusDto {
+        id: agent_id.to_string(),
+        installed: false,
+        path: None,
+        version: None,
+        login: "unknown".to_string(),
+        sandbox: Some(sandbox_str(capability_current(agent_id))),
+        settings: AgentSettingsDto::default(),
+        checked_at: Some(now_ms()),
+    }
+}
+
 /// 探测单个 Agent（可注入可执行文件路径与 codex 配置文本，便于单测）。
 pub fn detect_agent_with_config(
     agent_id: &str,
@@ -126,16 +141,7 @@ pub fn detect_agent_with_config(
     codex_config: Option<&str>,
 ) -> AgentStatusDto {
     let Some(exe) = exe else {
-        return AgentStatusDto {
-            id: agent_id.to_string(),
-            installed: false,
-            path: None,
-            version: None,
-            login: "unknown".to_string(),
-            sandbox: Some(sandbox_str(capability_current(agent_id))),
-            settings: AgentSettingsDto::default(),
-            checked_at: Some(now_ms()),
-        };
+        return not_installed(agent_id);
     };
     let version = version_of(&exe, agent_id);
     let login = login_state(agent_id, &exe, codex_config);
@@ -153,16 +159,68 @@ pub fn detect_agent_with_config(
 
 /// 探测单个 Agent（可注入可执行文件路径，便于单测）。
 pub fn detect_agent_with(agent_id: &str, exe: Option<PathBuf>) -> AgentStatusDto {
-    let config = (agent_id == "codex").then(codex_config_text).flatten();
-    detect_agent_with_config(agent_id, exe, config.as_deref())
+    match agent_id {
+        "codex" => detect_agent_with_config(agent_id, exe, codex_config_text().as_deref()),
+        "deepseek" => {
+            let home = dsh_home();
+            let read = |name: &str| {
+                home.as_ref()
+                    .and_then(|h| std::fs::read_to_string(h.join(name)).ok())
+            };
+            detect_dsh_with(
+                exe,
+                read(".credentials.yaml").as_deref(),
+                read(".env").as_deref(),
+            )
+        }
+        _ => detect_agent_with_config(agent_id, exe, None),
+    }
+}
+
+/// dsh home：优先 `DSH_HOME`，默认 `~/.dsh`。
+fn dsh_home() -> Option<PathBuf> {
+    std::env::var_os("DSH_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".dsh"))
+        })
+}
+
+/// 探测 dsh（DeepSeek Harness）：没有 `login status` 可查，登录态由本地凭据来源判定
+/// （启动环境 / `.env` / 已保存凭据，见 `resolve_dsh_login`）；凭据文本可注入便于单测。
+pub fn detect_dsh_with(
+    exe: Option<PathBuf>,
+    credentials: Option<&str>,
+    dotenv: Option<&str>,
+) -> AgentStatusDto {
+    let Some(exe) = exe else {
+        return not_installed("deepseek");
+    };
+    let login = resolve_dsh_login(credentials, dotenv, |k| std::env::var(k).ok());
+    AgentStatusDto {
+        id: "deepseek".to_string(),
+        installed: true,
+        path: Some(exe.to_string_lossy().to_string()),
+        version: version_of(&exe, "deepseek"),
+        login: login_str(login),
+        sandbox: Some(sandbox_str(capability_current("deepseek"))),
+        settings: AgentSettingsDto::default(),
+        checked_at: Some(now_ms()),
+    }
 }
 
 pub fn detect_agent(agent_id: &str) -> AgentStatusDto {
-    detect_agent_with(agent_id, find_cli(agent_id, None))
+    detect_agent_with(agent_id, find_cli(cli_name(agent_id), None))
 }
 
 pub fn detect_all() -> Vec<AgentStatusDto> {
-    vec![detect_agent("claude"), detect_agent("codex")]
+    ["claude", "codex", "deepseek"]
+        .iter()
+        .map(|id| detect_agent(id))
+        .collect()
 }
 
 fn apply_stored_settings(state: &State<'_, AppState>, agents: &mut [AgentStatusDto]) {
@@ -204,7 +262,7 @@ pub fn set_agent_settings(
     settings: AgentSettingsDto,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    if !matches!(agent_id.as_str(), "claude" | "codex") {
+    if !matches!(agent_id.as_str(), "claude" | "codex" | "deepseek") {
         return Err(AppError::new(
             ErrorCode::AgentNotFound,
             format!("unknown agent: {agent_id}"),
@@ -293,5 +351,29 @@ mod tests {
         let st = detect_agent_with("claude", None);
         assert!(!st.installed);
         assert_eq!(st.login, "unknown");
+        let st = detect_dsh_with(None, Some("refs:\n  DEEPSEEK_API_KEY: sk-x\n"), None);
+        assert!(!st.installed);
+        assert_eq!(st.id, "deepseek");
+        assert_eq!(st.login, "unknown");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detect_fake_dsh_reports_version_and_login_from_stored_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = write_script(dir.path(), "dsh", "#!/bin/sh\necho '0.4.0-rc.2'\n");
+        let st = detect_dsh_with(
+            Some(exe.clone()),
+            Some("refs:\n  DEEPSEEK_API_KEY: sk-x\n"),
+            None,
+        );
+        assert!(st.installed);
+        assert_eq!(st.id, "deepseek");
+        assert_eq!(st.version.as_deref(), Some("0.4.0-rc.2"));
+        assert_eq!(st.login, "yes");
+        assert_eq!(st.sandbox.as_deref(), Some("available"));
+        // 没有任何凭据来源 → 未登录（CI 环境不导出 DEEPSEEK_API_KEY）
+        let st = detect_dsh_with(Some(exe), None, None);
+        assert_eq!(st.login, "no");
     }
 }

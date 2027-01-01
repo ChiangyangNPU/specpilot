@@ -1,5 +1,7 @@
 //! 沙箱能力矩阵：按「平台 × CLI」给出"工作区内自动"档下命令是否真的受沙箱约束。
-//! Windows 原生可用性待 VA-15 实机核实，此前一律视为不可用（界面横幅提示"命令不受限"）。
+//! claude / codex 在 Windows 的原生可用性待 VA-15 实机核实，此前一律视为不可用（界面横幅提示"命令不受限"）。
+//! dsh 自带 `sandbox-policy` + fs 沙箱（Windows 另有 pwsh 沙箱），两个平台均可用
+//! （2027-01-01 在 dsh 0.4.0-rc.2 / Windows 实测：read-only 下写文件被 `FS_SANDBOX_DENIED` 拒绝）。
 
 use serde::{Deserialize, Serialize};
 
@@ -10,11 +12,12 @@ pub enum SandboxCapability {
     Unavailable,
 }
 
-/// `platform_is_windows` 显式传入，便于跨平台单测四格。
+/// `platform_is_windows` 显式传入，便于跨平台单测。
 pub fn capability(agent_id: &str, platform_is_windows: bool) -> SandboxCapability {
     match (agent_id, platform_is_windows) {
         ("claude", false) => SandboxCapability::Available,
         ("codex", false) => SandboxCapability::Available,
+        ("deepseek", _) => SandboxCapability::Available,
         _ => SandboxCapability::Unavailable,
     }
 }
@@ -34,6 +37,9 @@ mod tests {
         assert_eq!(capability("codex", false), SandboxCapability::Available);
         assert_eq!(capability("claude", true), SandboxCapability::Unavailable);
         assert_eq!(capability("codex", true), SandboxCapability::Unavailable);
+        // dsh 自带沙箱，两个平台都可用
+        assert_eq!(capability("deepseek", false), SandboxCapability::Available);
+        assert_eq!(capability("deepseek", true), SandboxCapability::Available);
         assert_eq!(capability("unknown", false), SandboxCapability::Unavailable);
     }
 

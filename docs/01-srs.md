@@ -20,7 +20,7 @@
 | 参与者 | 说明 |
 |--------|------|
 | 用户（开发者） | 打开项目、提问、启动流水线、在两个人工检查点做决策、验收 |
-| Agent CLI | 本机已安装并登录的 `claude` / `codex`，被工作台以子进程驱动；读写项目文件、执行命令 |
+| Agent CLI | 本机已安装并登录的 `claude` / `codex` / `dsh`（DeepSeek Harness），被工作台以子进程驱动；读写项目文件、执行命令 |
 | Skill 仓库 | 远程 spec-pilot 仓库（Gitee / GitHub），提供 SKILL.md、模板与 orchestrator；或用户指定的本地目录 |
 | Git | 版本控制；worktree 隔离；改动面板与基线 tag 的载体 |
 | 外部镜像站点 | Gitee / GitHub，仅拉取 skill 时访问 |
@@ -30,7 +30,7 @@
 ```mermaid
 flowchart LR
     user["👤 用户（开发者）"]
-    cli["🤖 Agent CLI<br/>claude / codex"]
+    cli["🤖 Agent CLI<br/>claude / codex / dsh"]
     skill["📦 Skill 仓库<br/>Gitee / GitHub / 本地目录"]
     subgraph wb["SpecPilot 工作台"]
         UC1(UC-1 打开/切换项目)
@@ -338,7 +338,7 @@ flowchart LR
 | 编号 | 需求描述 | 关联用例 | 优先级 | 验收标准（可自动验证） |
 |------|----------|----------|--------|------------------------|
 | FR-1 | 项目管理：打开本地目录为项目、最近项目持久化与切换、失效目录处理 | UC-1 | 必须 | AC-1.1～1.4，见 4.1 |
-| FR-2 | Agent 检测与选择：跨平台发现 `claude` / `codex`、显示版本与登录态、默认模型与权限模式设置 | UC-2 | 必须 | AC-2.1～2.4，见 4.1 |
+| FR-2 | Agent 检测与选择：跨平台发现 `claude` / `codex` / `dsh`（DeepSeek Harness）、显示版本与登录态、默认模型与权限模式设置 | UC-2 | 必须 | AC-2.1～2.5，见 4.1 |
 | FR-3 | 对话：绑定 Agent 的会话、流式回复、工具调用卡片、停止、续聊、错误呈现、`@` 引用文件 | UC-3 | 必须 | AC-3.1～3.8，见 4.1 |
 | FR-4 | 代码浏览与编辑：.gitignore 感知文件树、多 Tab、语法高亮、保存、Markdown 预览、外部变更处理、快速打开 | UC-4 | 必须 | AC-4.1～4.8，见 4.1 |
 | FR-5 | Git 改动面板：改动列表、diff、打开、放弃、提交、分支合并 | UC-12 | 应该有 | AC-5.1～5.5，见 4.1 |
@@ -358,15 +358,16 @@ flowchart LR
 | AC-1.2 | FR-1 | 必须 | 添加 ≥ 2 个项目后重启应用，最近项目列表的条目与顺序不变；点击条目切换到该项目 | 界面用例 + 持久化单测 |
 | AC-1.3 | FR-1 | 必须 | 切换项目后，代码区文件树的根切换为新项目路径，终端 cwd 同步切换；其他项目进行中的运行状态不变 | 界面用例 |
 | AC-1.4 | FR-1 | 必须 | 最近项目指向的目录已被删除时，条目标灰并显示"目录不存在"，提供"移除" | 界面用例 |
-| AC-2.1 | FR-2 | 必须 | 应用启动后 5 秒内，设置页"Agent"栏列出 `claude` 与 `codex` 的检测结果：已安装显示的版本号与 `<cli> --version` 输出一致；未安装显示"未检测到"与安装指引链接 | 界面用例 + 检测单测（伪造可执行文件） |
+| AC-2.1 | FR-2 | 必须 | 应用启动后 5 秒内，设置页"Agent"栏列出 `claude`、`codex` 与 `deepseek` 的检测结果：已安装显示的版本号与 `<cli> --version` 输出一致；未安装显示"未检测到"与安装指引链接 | 界面用例 + 检测单测（伪造可执行文件） |
 | AC-2.2 | FR-2 | 必须 | 未安装的 Agent 在选择器中禁用并标灰；已安装但 CLI 返回鉴权错误时，首次发消息显示"未登录"错误卡片与登录命令 | 界面用例 + 错误映射单测 |
 | AC-2.3 | FR-2 | 必须 | 可为每个 Agent 设置默认模型（文本，留空用 CLI 默认）与权限模式；重启应用后设置保留且生效（启动参数与设置一致） | 设置持久化单测 + 参数生成单测 |
 | AC-2.4 | FR-2 | 必须 | Windows 上经 npm 安装的 `claude.cmd` / `codex.cmd` 能被解析并执行 `--version` 返回版本 | Windows 实机或 windows-latest CI |
+| AC-2.5 | FR-2 | 必须 | `dsh`（DeepSeek Harness）以 `dsh headless --json` 驱动：运行时叠加恢复凭据存储的 patch，使 GUI / CC Switch 保存的登录对 headless 任务生效；新会话 id 由 `session` 事件回报，续聊用 `--session-id`；`final.reason` 非 completed 或轮次外 `error` 事件判为回合失败（鉴权错误映射为"未登录"） | 真机冒烟 `SPECPILOT_REAL_DSH=1 cargo test real_dsh` + 解析器 / 参数 / 登录态单测 |
 | AC-3.1 | FR-3 | 必须 | 发送消息后 300ms 内用户消息入列、输入框清空、出现 Agent 占位气泡；首个文本增量到达即渲染 | 时间戳打点单测 + 界面用例 |
 | AC-3.2 | FR-3 | 必须 | 每次工具调用以卡片显示类型（读文件 / 写文件 / 执行命令 / 其他）、目标、状态（进行中 → 成功 / 失败）、命令退出码；卡片可展开查看原始输出 | 事件→卡片映射单测 + 界面用例 |
 | AC-3.3 | FR-3 | 必须 | 回复以 Markdown 渲染，代码块按语言高亮；流式结束后渲染文本与 Agent 最终输出一致 | 渲染单测 + 界面用例 |
 | AC-3.4 | FR-3 | 必须 | 点击"停止"后 2 秒内进程树结束（进程列表无残留），气泡标记"已停止"，已生成内容保留 | 进程管理单测（启动长驻子进程后取消） |
-| AC-3.5 | FR-3 | 必须 | 会话绑定 Agent：同一会话第二次请求携带 CLI 会话 id 续聊（claude `--resume`、codex `resume`）；重启应用后打开历史会话可继续对话 | 适配器参数单测 + 界面用例 |
+| AC-3.5 | FR-3 | 必须 | 会话绑定 Agent：同一会话第二次请求携带 CLI 会话 id 续聊（claude `--resume`、codex `resume`、dsh `--session-id`）；重启应用后打开历史会话可继续对话 | 适配器参数单测 + 界面用例 |
 | AC-3.6 | FR-3 | 必须 | CLI 不存在、非零退出或输出不可解析时，对话内显示红色错误卡片（错误摘要 + "查看日志"），应用不崩溃；不可识别事件降级为原文卡片 | 解析器单测（损坏/未知 JSON） |
 | AC-3.7 | FR-3 | 必须 | 删除会话需二次确认；确认后从列表与本地库移除，重启后不再出现 | 界面用例 + 存储单测 |
 | AC-3.8 | FR-3 | 应该有 | 输入框键入 `@` 弹出项目文件路径补全；选中后路径以文本形式进入消息并发送给 Agent | 界面用例 |
@@ -516,9 +517,9 @@ on_fail = "requirements"
   - 自定义流水线不做可视化 DAG 编排，只做线性阶段 + 修复回边；
   - 不做"逐项权限确认"的交互式审批（v1 为工作区内自动 / 完全自动两档）；
   - 不做代码签名、自动更新通道、云同步、多用户、移动端；
-  - 不支持 Gemini / OpenCode 等其他 CLI（架构预留 AgentAdapter，v1 只实现 claude / codex）；
+  - 不支持 Gemini / OpenCode 等其他 CLI（架构预留 AgentAdapter，v1 只实现 claude / codex / deepseek）；
   - 不验证、不发布 Linux 版本。
-- **外部依赖**：Tauri 2 与系统 WebView（macOS WKWebView / Windows WebView2）；Rust stable；Node.js 20+（仅开发构建期）；git（Skill 拉取、worktree、改动面板）；用户自装自登录的 `claude` / `codex` CLI；Gitee / GitHub（仅拉取）；GitHub Actions（CI 矩阵）。
+- **外部依赖**：Tauri 2 与系统 WebView（macOS WKWebView / Windows WebView2）；Rust stable；Node.js 20+（仅开发构建期）；git（Skill 拉取、worktree、改动面板）；用户自装自登录的 `claude` / `codex` / `dsh` CLI；Gitee / GitHub（仅拉取）；GitHub Actions（CI 矩阵）。
 
 ## 7. 待确认问题与默认假设
 

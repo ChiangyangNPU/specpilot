@@ -7,15 +7,14 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::agent::claude::{self, ClaudeParseState};
-use crate::agent::codex::{self, CodexParseState};
 use crate::agent::event::AgentEvent;
 use crate::agent::login::is_auth_error;
-use crate::agent::spawn::build_args;
+use crate::agent::spawn::{build_args, prepare};
+use crate::agent::Parser;
 use crate::app_state::AppState;
 use crate::cmd::agents::AgentSettingsDto;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::platform::cli_find::find_cli;
+use crate::platform::cli_find::{cli_name, find_cli};
 use crate::platform::env::{build_agent_env, current_env};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,7 +120,7 @@ pub fn create_session(
     agent_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<ChatSessionDto> {
-    if !matches!(agent_id.as_str(), "claude" | "codex") {
+    if !matches!(agent_id.as_str(), "claude" | "codex" | "deepseek") {
         return Err(AppError::new(
             ErrorCode::AgentNotFound,
             format!("unknown agent: {agent_id}"),
@@ -236,7 +235,7 @@ pub async fn send_message(
     let _ = user_id;
 
     let agent_id = session.agent_id.clone();
-    let Some(exe) = find_cli(&agent_id, None) else {
+    let Some(exe) = find_cli(cli_name(&agent_id), None) else {
         let _ = state
             .store
             .lock()
@@ -248,6 +247,8 @@ pub async fn send_message(
     };
     let settings = load_agent_settings(&state, &agent_id);
     let new_sid = uuid::Uuid::new_v4().to_string();
+    let dsh_patch = prepare(&agent_id, &state.data_dir, settings.model.as_deref())
+        .map_err(|e| AppError::new(ErrorCode::AgentFailed, e))?;
     let args = build_args(
         &agent_id,
         settings.model.as_deref(),
@@ -255,6 +256,7 @@ pub async fn send_message(
         session.cli_session_id.as_deref(),
         &new_sid,
         None,
+        dsh_patch.as_deref(),
     );
 
     let env = build_agent_env(&agent_id, &current_env());
@@ -316,8 +318,7 @@ pub async fn send_message(
 
         let mut seq: u64 = 0;
         let mut acc = String::new();
-        let mut claude_state = ClaudeParseState::new();
-        let mut codex_state = CodexParseState::new();
+        let mut parser = Parser::new(&agent_id);
         let mut completed = false;
         let mut fatal_error: Option<(String, String)> = None;
         let mut session_started: Option<String> = None;
@@ -334,11 +335,7 @@ pub async fn send_message(
                 if cancelled.load(Ordering::SeqCst) {
                     break;
                 }
-                let events: Vec<AgentEvent> = if agent_id == "codex" {
-                    codex::parse_line(&line, &mut codex_state)
-                } else {
-                    claude::parse_line(&line, &mut claude_state)
-                };
+                let events: Vec<AgentEvent> = parser.parse_line(&line);
                 for ev in events {
                     match &ev {
                         AgentEvent::TextDelta { text, kind } => {

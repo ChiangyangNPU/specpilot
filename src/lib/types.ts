@@ -18,7 +18,7 @@ export const EVENT_NAMES = {
   appError: "app://error",
 } as const;
 
-export type AgentId = "claude" | "codex";
+export type AgentId = "claude" | "codex" | "deepseek";
 export type PermissionMode = "workspace_auto" | "full_auto";
 export type LoginState = "yes" | "no" | "unknown";
 export type SandboxCapability = "available" | "unavailable";

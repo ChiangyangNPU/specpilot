@@ -9,6 +9,8 @@
 
 - **个人研发工作台**：打开项目目录、最近项目、受 `.gitignore` 管理的目录树（按目录层级折叠展开、路径过滤、显示 node_modules 开关）、CodeMirror 6 多标签编辑器（按语言高亮、保存、未保存圆点、快捷打开）
 - **Agent 对话**：Claude Code / Codex CLI 探测（版本、登录态、沙箱提示）、会话管理与流式对话、Markdown 渲染、工具调用卡片、停止生成；支持 CC Switch 自定义供应商配置的 Codex 登录判定
+- **DeepSeek Harness（`dsh`）接入**：第三个 Agent，探测（版本 + 由本地凭据判定的登录态，识别 GUI / CC Switch 保存的密钥）、`dsh headless --json` 事件流解析（正文 / 推理 / 工具调用 / 文件变更 / 失败原因）、新会话与 `--session-id` 续聊、`workspace_auto` / `full_auto` 两档权限；运行时叠加恢复凭据存储的 patch，让 headless 任务直接用已保存的登录；模型可填 `provider/model`；自带沙箱在 macOS / Windows 均可用；真机冒烟 `SPECPILOT_REAL_DSH=1 cargo test real_dsh`
+- **Windows 安装界面**：NSIS 安装包内置简体中文 / 英文（默认简体中文，与 TMD 一致）
 - **SpecPilot 流水线引擎**：TOML 流水线定义解析与校验、内置 19 阶段 SpecPilot 流水线、状态机（线性推进、on_fail 轮次、熔断与重置、澄清、检查点、逐任务验证、回滚、续跑）、Rust 原生门禁引擎、Skill 源拉取（Gitee→GitHub 兜底）与快照、worktree 并行隔离调度
 - **三栏工作台**：左会话栏 / 中间主区 / 右侧文件树与 Git 面板，圆角卡片布局；栏宽可拖拽调整并持久化；左右侧栏可显示/隐藏并持久化
 - **内容区页签**：对话 / 流水线 / 编辑器 / 终端分色背景与选中高亮；右键菜单（新建会话、保存/关闭文件、终端管理、刷新运行）；多终端标签（xterm.js + portable-pty）
@@ -24,6 +26,9 @@
 - GUI 启动时 PATH 缺少 `/opt/homebrew/bin` 导致 Codex CLI 探测失败
 - Claude CLI 2.1.358 需传 `--verbose` 才能配合 `--print --output-format stream-json`（真实 CLI 夹具录制发现）
 - Codex 0.180 `exec resume` 不接受 `-C/--sandbox`，续聊参数改用 `-c sandbox_mode="workspace-write"`
+- Windows 上 npm 全局 bin 的无扩展名 sh shim 被当作可执行文件优先命中（执行报 os error 193），Claude / Codex 显示"探测失败"、流水线与对话同样起不来；改为只按 PATHEXT 命中 `.cmd`
+- Windows 启动时界面卡住并连续弹出控制台黑窗：Agent 探测是同步命令在主线程执行、所有子进程未设 `CREATE_NO_WINDOW`、App 与欢迎页各探测一次；探测改为工作线程执行、子进程（检测 / 流水线 / git）统一隐藏窗口、启动只探测一次
+- Windows PATH 补齐 `%APPDATA%\npm` 与 `%LOCALAPPDATA%\pnpm`
 - Claude 未登录（`subtype=success` 但 `is_error=true`）正确判为 `AGENT_NOT_LOGGED_IN`；Codex `turn.*` 标记不再产生 Unknown
 - 脱敏正则修复带环境前缀的键值漏遮（如 `OPENAI_API_KEY=...`）
 - 补齐 `events.rs` 事件常量/发射封装、`logging.rs` 按天轮转日志（保留 7 天）、BLOCKED 处置写回 `mark_blocked_accepted` + roundtrip 测试、`platform/proc.rs` 进程树管理（进程组/Job Object）与取消/超时测试

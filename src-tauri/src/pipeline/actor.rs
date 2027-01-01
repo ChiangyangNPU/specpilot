@@ -12,11 +12,10 @@ use tauri::AppHandle;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::agent::claude::{self, ClaudeParseState};
-use crate::agent::codex::{self, CodexParseState};
 use crate::agent::event::AgentEvent;
 use crate::agent::login::is_auth_error;
-use crate::agent::spawn::build_args;
+use crate::agent::spawn::{build_args, prepare};
+use crate::agent::Parser;
 use crate::app_state::AppHandleState;
 use crate::gate::evaluate::{blocked_handled, spec_for_preset};
 use crate::gate::markdown::{extract_section, normalize_newlines, table_rows};
@@ -27,7 +26,7 @@ use crate::pipeline::definition::{PipelineDefinition, Stage};
 use crate::pipeline::engine::{Effect, RunCommand, RunState, RunStatus, StageOutcome};
 use crate::pipeline::status_block::{parse_status_block, StatusKind};
 use crate::pipeline::template::{render, ProjectCommands, TemplateContext};
-use crate::platform::cli_find::find_cli;
+use crate::platform::cli_find::{cli_name, find_cli};
 use crate::platform::env::{build_agent_env, build_base_env, current_env};
 
 #[derive(Clone)]
@@ -487,9 +486,10 @@ async fn spawn_and_collect(
     resume_sid: Option<&str>,
     cwd: &Path,
 ) -> Result<AgentRunResult, String> {
-    let exe = find_cli(&ctx.agent_id, None)
+    let exe = find_cli(cli_name(&ctx.agent_id), None)
         .ok_or_else(|| format!("agent CLI 未找到：{}", ctx.agent_id))?;
     let new_sid = uuid::Uuid::new_v4().to_string();
+    let dsh_patch = prepare(&ctx.agent_id, &ctx.data_dir, ctx.model.as_deref())?;
     let args = build_args(
         &ctx.agent_id,
         ctx.model.as_deref(),
@@ -497,6 +497,7 @@ async fn spawn_and_collect(
         resume_sid,
         &new_sid,
         Some(&cwd.to_string_lossy()),
+        dsh_patch.as_deref(),
     );
     let env = build_agent_env(&ctx.agent_id, &current_env());
     let mut child = crate::platform::proc::spawn_tree(&exe, &args, cwd, &env)
@@ -547,12 +548,10 @@ async fn spawn_and_collect(
 
     let mut seq: u64 = 0;
     let mut acc = String::new();
-    let mut claude_state = ClaudeParseState::new();
-    let mut codex_state = CodexParseState::new();
+    let mut parser = Parser::new(&ctx.agent_id);
     let mut completed = false;
     let mut fatal_error: Option<(String, String)> = None;
     let mut session_id: Option<String> = None;
-    let agent_id = ctx.agent_id.clone();
     let app_handle = ctx.app.clone();
     let session_key = format!("run:{}:{}", ctx.run_id, stage_id);
 
@@ -568,11 +567,7 @@ async fn spawn_and_collect(
             if cancel_flag.load(Ordering::SeqCst) {
                 break;
             }
-            let events: Vec<AgentEvent> = if agent_id == "codex" {
-                codex::parse_line(&line, &mut codex_state)
-            } else {
-                claude::parse_line(&line, &mut claude_state)
-            };
+            let events: Vec<AgentEvent> = parser.parse_line(&line);
             for ev in events {
                 match &ev {
                     AgentEvent::TextDelta { text, kind } => {

@@ -11,7 +11,7 @@
 - **前端**：React + TypeScript + Vite；代码编辑器 CodeMirror 6；终端 xterm.js；状态管理轻量库（zustand 或等价）；其余依赖在 02-design 选型并登记，遵循"生态成熟、确实掌握、不追新"。
 - **包管理器**：npm（本机无 pnpm/yarn，不引入第二个包管理器）。
 - **目标平台**：macOS 13+（Apple Silicon / Intel）与 Windows 10/11 x64，同一源码构建；按**原生 Windows** 设计（PowerShell / `.cmd` shim / CRLF / %APPDATA%），不以 WSL 为前提。
-- **Agent 接入**：只通过本机已安装、已登录的 Agent CLI 子进程接入（v1：`claude`、`codex`），以 CLI 的结构化输出流为唯一协议。**不内置模型、不直连模型 API、不保存模型凭证**。
+- **Agent 接入**：只通过本机已安装、已登录的 Agent CLI 子进程接入（v1：`claude`、`codex`、`deepseek`——DeepSeek Harness，命令为 `dsh`），以 CLI 的结构化输出流为唯一协议。**不内置模型、不直连模型 API、不保存模型凭证**。
 - **Skill 来源**：本仓库**不包含** skill 内容（SKILL.md、模板、orchestrator 均不复制）。运行时从远程仓库拉取到应用数据目录——Gitee `https://gitee.com/ChiangyangNPU/spec-pilot`（分支 `master`）优先、GitHub `https://github.com/ChiangyangNPU/spec-pilot`（分支 `main`）兜底——或由用户指向本地目录。
 - **本地存储**：应用数据放系统 app data dir（SQLite：会话/运行/设置；`skills/`：拉取的 skill；`pipelines/`：自定义流水线定义）。项目目录内只写 skill 契约规定的产物（`docs/`、`.pipeline-state.json`）与 git worktree。**除此之外项目目录之外不新建、修改、删除任何路径**（应用数据目录除外）。
 - **外部程序依赖**：git（skill 拉取、改动面板、worktree）、用户自装的 Agent CLI。**不依赖 Python**：流水线门禁由 Rust 原生实现。

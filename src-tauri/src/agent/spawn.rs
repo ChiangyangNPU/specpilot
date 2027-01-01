@@ -1,6 +1,8 @@
 //! Agent CLI 参数构造（02-design 4.3.6）与 prompt 走 stdin 的约定。
 //! 只做参数装配（可单测），进程生命周期在 `cmd/chat.rs` 的异步任务里。
 
+use std::path::{Path, PathBuf};
+
 /// 构造 `claude` 的 argv（不含可执行文件路径）。
 pub fn claude_args(
     model: Option<&str>,
@@ -94,7 +96,54 @@ pub fn codex_args(
     args
 }
 
-/// 按 agent 分派参数构造。
+/// 运行前的 agent 侧准备：dsh 需要在 `data_dir` 写出叠加到 headless profile 的 patch
+/// （恢复凭据存储 + 模型覆盖），返回应传给 `build_args` 的路径；其他 agent 返回 `None`。
+pub fn prepare(
+    agent_id: &str,
+    data_dir: &Path,
+    model: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    if agent_id != "deepseek" {
+        return Ok(None);
+    }
+    super::dsh::ensure_patch_file(data_dir, model)
+        .map(Some)
+        .map_err(|e| format!("dsh patch 写入失败: {e}"))
+}
+
+/// 构造 `dsh`（DeepSeek Harness）的 argv：headless profile + `--json` 事件流，prompt 由末尾 `-` 从 stdin 读取。
+/// `patch_path` 为叠加到 headless profile 的 patch 文件（恢复凭据存储 + 模型覆盖）；新会话不传
+/// `--session-id`（id 由 `session` 事件回报），恢复会话用 `--session-id`；工作目录取进程 cwd。
+/// 注意 `--patch` 是 dsh 启动器层的 flag，必须排在 `--json` 等 app 参数之前，否则会被当作 app 的未知选项。
+pub fn dsh_args(
+    permission: &str,
+    resume_session_id: Option<&str>,
+    patch_path: Option<&Path>,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec!["headless".into()];
+    if let Some(p) = patch_path {
+        args.push("--patch".into());
+        args.push(p.to_string_lossy().to_string());
+    }
+    args.push("--json".into());
+    if let Some(sid) = resume_session_id {
+        args.push("--session-id".into());
+        args.push(sid.to_string());
+    }
+    args.push("--permission-mode".into());
+    args.push(
+        if permission == "full_auto" {
+            "danger-full-access"
+        } else {
+            "workspace-write"
+        }
+        .into(),
+    );
+    args.push("-".into());
+    args
+}
+
+/// 按 agent 分派参数构造；`dsh_patch` 仅 deepseek 使用（见 `prepare`）。
 pub fn build_args(
     agent_id: &str,
     model: Option<&str>,
@@ -102,9 +151,12 @@ pub fn build_args(
     resume_session_id: Option<&str>,
     new_session_id: &str,
     cwd: Option<&str>,
+    dsh_patch: Option<&Path>,
 ) -> Vec<String> {
     match agent_id {
         "codex" => codex_args(model, permission, resume_session_id, cwd),
+        // dsh 没有 --model 参数，模型经 patch 文件覆盖
+        "deepseek" => dsh_args(permission, resume_session_id, dsh_patch),
         _ => claude_args(model, permission, resume_session_id, new_session_id),
     }
 }
@@ -167,9 +219,69 @@ mod tests {
 
     #[test]
     fn dispatch_by_agent() {
-        let c = build_args("claude", None, "workspace_auto", None, "n", None);
+        let c = build_args("claude", None, "workspace_auto", None, "n", None, None);
         assert!(c.contains(&"--print".to_string()));
-        let x = build_args("codex", None, "workspace_auto", None, "n", None);
+        let x = build_args("codex", None, "workspace_auto", None, "n", None, None);
         assert_eq!(x[0], "exec");
+    }
+
+    #[test]
+    fn dsh_new_and_resume_args() {
+        let patch = Path::new("/data/dsh/headless.patch.yml");
+        let args = dsh_args("workspace_auto", None, Some(patch));
+        assert_eq!(args[0], "headless");
+        // 启动器层的 --patch 必须在 app 参数 --json 之前
+        let patch_idx = args.iter().position(|a| a == "--patch").unwrap();
+        let json_idx = args.iter().position(|a| a == "--json").unwrap();
+        assert!(patch_idx < json_idx, "order: {args:?}");
+        assert!(args.contains(&"--json".to_string()));
+        assert_eq!(
+            args.windows(2).find(|w| w[0] == "--patch"),
+            Some(&["--patch".to_string(), patch.to_string_lossy().to_string()][..])
+        );
+        assert!(!args.contains(&"--session-id".to_string()));
+        assert!(args.contains(&"--permission-mode".to_string()));
+        assert!(args.contains(&"workspace-write".to_string()));
+        assert!(!args.contains(&"danger-full-access".to_string()));
+        // prompt 由末尾 `-` 从 stdin 读取
+        assert_eq!(args.last().map(|s| s.as_str()), Some("-"));
+
+        let resume = dsh_args("full_auto", Some("session-old"), None);
+        assert_eq!(
+            resume.windows(2).find(|w| w[0] == "--session-id"),
+            Some(&["--session-id".to_string(), "session-old".to_string()][..])
+        );
+        assert!(resume.contains(&"danger-full-access".to_string()));
+        assert!(!resume.contains(&"--patch".to_string()));
+        assert_eq!(resume.last().map(|s| s.as_str()), Some("-"));
+
+        // build_args 分派：deepseek 忽略 model / cwd / new_session_id（模型走 patch）
+        let d = build_args(
+            "deepseek",
+            Some("ignored"),
+            "workspace_auto",
+            None,
+            "n",
+            Some("/work"),
+            Some(patch),
+        );
+        assert_eq!(d[0], "headless");
+        assert!(!d.contains(&"--model".to_string()));
+        assert!(!d.contains(&"/work".to_string()));
+        assert!(!d.contains(&"n".to_string()));
+    }
+
+    #[test]
+    fn prepare_only_writes_patch_for_dsh() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(prepare("claude", dir.path(), Some("m")).unwrap(), None);
+        assert_eq!(prepare("codex", dir.path(), None).unwrap(), None);
+        let p = prepare("deepseek", dir.path(), Some("deepseek-v4-pro"))
+            .unwrap()
+            .unwrap();
+        assert!(p.is_file());
+        assert!(std::fs::read_to_string(&p)
+            .unwrap()
+            .contains("deepseek-v4-pro"));
     }
 }
