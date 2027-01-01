@@ -396,6 +396,8 @@ mod tests {
             vec!["init"],
             vec!["config", "user.email", "t@example.com"],
             vec!["config", "user.name", "tester"],
+            // Windows runner 默认 core.autocrlf=true 会把检出文本转 CRLF；测试仓库固定 LF
+            vec!["config", "core.autocrlf", "false"],
         ] {
             let out = Command::new("git")
                 .current_dir(root)

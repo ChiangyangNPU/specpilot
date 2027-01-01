@@ -64,8 +64,10 @@ pub fn strip_verbatim(p: &Path) -> PathBuf {
 pub fn same_path(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
     {
-        normalize_windows_str(&a.to_string_lossy()).to_lowercase()
-            == normalize_windows_str(&b.to_string_lossy()).to_lowercase()
+        // 先折叠 . / ..，再做 Windows 规范化（分隔符、verbatim、盘符）并忽略大小写
+        let a_norm = normalize_windows_str(&normalize_lexical(a).to_string_lossy());
+        let b_norm = normalize_windows_str(&normalize_lexical(b).to_string_lossy());
+        a_norm.to_lowercase() == b_norm.to_lowercase()
     }
     #[cfg(not(windows))]
     {
