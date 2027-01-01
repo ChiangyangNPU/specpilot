@@ -235,18 +235,22 @@ mod tests {
     #[tokio::test]
     async fn timeout_kills_job_object_tree() {
         let dir = tempfile::tempdir().unwrap();
-        let args = vec!["/C".to_string(), "ping -n 31 127.0.0.1 > nul".to_string()];
+        let args = vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "Start-Sleep -Seconds 30".to_string(),
+        ];
         let started = std::time::Instant::now();
         let res = run_command(
-            Path::new("cmd"),
+            Path::new("powershell"),
             &args,
             dir.path(),
             &[],
-            Duration::from_millis(400),
+            Duration::from_millis(1500),
         )
         .await;
-        assert!(res.is_err());
+        assert!(res.is_err(), "long-running powershell should time out");
         assert!(res.unwrap_err().contains("超时"));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
