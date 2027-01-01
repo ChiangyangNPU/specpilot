@@ -27,6 +27,31 @@ export function presetCss(
   ].join("\n");
 }
 
+/**
+ * 纸白强调色（与默认主题 tokens.css 一致，取自应用图标）：墨色用于链接 / 选中 / 聚焦，
+ * 纸白 + 灰渐变 + 阴影用于主按钮与用户气泡。液态玻璃两套预设复用，不再使用蓝色。
+ */
+const PAPER_ACCENT = {
+  light: `
+  --accent: #1f1f1f;
+  --accent-hover: #000000;
+  --accent-soft: #e6e6e6;
+  --accent-fg: #1a1a1a;
+  --accent-fill: linear-gradient(180deg, #ffffff 0%, #e4e4e4 100%);
+  --accent-fill-hover: linear-gradient(180deg, #ffffff 0%, #d8d8d8 100%);
+  --accent-border: #bdbdbd;
+  --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 3px 10px rgba(0, 0, 0, 0.1);`,
+  dark: `
+  --accent: #ffffff;
+  --accent-hover: #e4e4e4;
+  --accent-soft: rgba(255, 255, 255, 0.12);
+  --accent-fg: #111111;
+  --accent-fill: linear-gradient(180deg, #ffffff 0%, #d9d9d9 100%);
+  --accent-fill-hover: linear-gradient(180deg, #ffffff 0%, #ebebeb 100%);
+  --accent-border: rgba(255, 255, 255, 0.28);
+  --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 6px 16px rgba(0, 0, 0, 0.35);`,
+} as const;
+
 export const SEPIA_CSS = presetCss(
   "sepia",
   {
@@ -45,6 +70,10 @@ export const SEPIA_CSS = presetCss(
     "--accent-hover": "#9a6c22",
     "--accent-soft": "#f1e5cb",
     "--accent-fg": "#fffdf7",
+    "--accent-fill": "#b07d2b",
+    "--accent-fill-hover": "#9a6c22",
+    "--accent-border": "#b07d2b",
+    "--accent-shadow": "0 1px 2px rgba(176, 125, 43, 0.35)",
     "--ok": "#4c7a3a",
     "--ok-soft": "#e4efd8",
     "--warn": "#a06a15",
@@ -68,6 +97,10 @@ export const SEPIA_CSS = presetCss(
     "--accent-hover": "#e2b363",
     "--accent-soft": "rgba(212, 162, 78, 0.18)",
     "--accent-fg": "#1f1a12",
+    "--accent-fill": "#d4a24e",
+    "--accent-fill-hover": "#e2b363",
+    "--accent-border": "#d4a24e",
+    "--accent-shadow": "0 1px 2px rgba(212, 162, 78, 0.3)",
     "--ok": "#7fb069",
     "--ok-soft": "rgba(127, 176, 105, 0.16)",
     "--warn": "#d4a24e",
@@ -95,6 +128,10 @@ export const GREEN_CSS = presetCss(
     "--accent-hover": "#256b29",
     "--accent-soft": "#c0e0c6",
     "--accent-fg": "#ffffff",
+    "--accent-fill": "#2e7d32",
+    "--accent-fill-hover": "#256b29",
+    "--accent-border": "#2e7d32",
+    "--accent-shadow": "0 1px 2px rgba(46, 125, 50, 0.35)",
     "--ok": "#1a7f37",
     "--ok-soft": "#bfe3c8",
     "--warn": "#9a6700",
@@ -118,6 +155,10 @@ export const GREEN_CSS = presetCss(
     "--accent-hover": "#85cf93",
     "--accent-soft": "rgba(111, 191, 127, 0.18)",
     "--accent-fg": "#102014",
+    "--accent-fill": "#6fbf7f",
+    "--accent-fill-hover": "#85cf93",
+    "--accent-border": "#6fbf7f",
+    "--accent-shadow": "0 1px 2px rgba(111, 191, 127, 0.3)",
     "--ok": "#6fbf7f",
     "--ok-soft": "rgba(111, 191, 127, 0.16)",
     "--warn": "#d4a72c",
@@ -153,10 +194,7 @@ html[data-preset='glass'][data-theme='light'] {
   --fg-subtle: #7a8494;
   --border: rgba(25, 42, 70, 0.14);
   --border-strong: rgba(25, 42, 70, 0.24);
-  --accent: #3f7cf0;
-  --accent-hover: #2f6ae0;
-  --accent-soft: rgba(63, 124, 240, 0.16);
-  --accent-fg: #ffffff;
+${PAPER_ACCENT.light}
   --ok: #1a7f37;
   --ok-soft: rgba(46, 160, 67, 0.14);
   --warn: #9a6700;
@@ -189,10 +227,7 @@ html[data-preset='glass'][data-theme='dark'] {
   --fg-subtle: #6f7887;
   --border: rgba(255, 255, 255, 0.12);
   --border-strong: rgba(255, 255, 255, 0.20);
-  --accent: #7aa2e8;
-  --accent-hover: #93b4f0;
-  --accent-soft: rgba(122, 162, 232, 0.18);
-  --accent-fg: #0b1020;
+${PAPER_ACCENT.dark}
   --ok: #4ac26b;
   --ok-soft: rgba(46, 160, 67, 0.16);
   --warn: #d4a72c;
@@ -287,10 +322,7 @@ html[data-preset='liquid'][data-theme='light'] {
   --fg-subtle: #7a8494;
   --border: rgba(25, 42, 70, 0.14);
   --border-strong: rgba(25, 42, 70, 0.24);
-  --accent: #3f7cf0;
-  --accent-hover: #2f6ae0;
-  --accent-soft: rgba(63, 124, 240, 0.16);
-  --accent-fg: #ffffff;
+${PAPER_ACCENT.light}
   --ok: #1a7f37;
   --ok-soft: rgba(46, 160, 67, 0.14);
   --warn: #9a6700;
@@ -328,10 +360,7 @@ html[data-preset='liquid'][data-theme='dark'] {
   --fg-subtle: #6f7887;
   --border: rgba(255, 255, 255, 0.12);
   --border-strong: rgba(255, 255, 255, 0.20);
-  --accent: #7aa2e8;
-  --accent-hover: #93b4f0;
-  --accent-soft: rgba(122, 162, 232, 0.18);
-  --accent-fg: #0b1020;
+${PAPER_ACCENT.dark}
   --ok: #4ac26b;
   --ok-soft: rgba(46, 160, 67, 0.16);
   --warn: #d4a72c;

@@ -19,10 +19,16 @@
   --border: #e3e6ea;
   --border-strong: #d0d6dd;
 
-  --accent: #4f6ef7;
-  --accent-hover: #3f5ce6;
-  --accent-soft: #eef1ff;
-  --accent-fg: #ffffff;
+  /* 强调色取自应用图标（黑底纸飞机）：墨色用于链接 / 选中 / 聚焦 / 圆点，
+     纸白 + 灰渐变 + 阴影（图标 fold 渐变 #b9b9b9 → #e3e3e3 → #f9f9f9）用于主按钮与用户气泡 */
+  --accent: #1f1f1f;
+  --accent-hover: #000000;
+  --accent-soft: #e6e6e6;
+  --accent-fg: #1a1a1a;
+  --accent-fill: linear-gradient(180deg, #ffffff 0%, #e4e4e4 100%);
+  --accent-fill-hover: linear-gradient(180deg, #ffffff 0%, #d8d8d8 100%);
+  --accent-border: #bdbdbd;
+  --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 3px 10px rgba(0, 0, 0, 0.1);
 
   --ok: #1a7f37;
   --ok-soft: #e7f5ec;
@@ -59,10 +65,14 @@
   --border: #232a34;
   --border-strong: #2f3742;
 
-  --accent: #7c8ffb;
-  --accent-hover: #93a3ff;
-  --accent-soft: rgba(99, 110, 250, 0.16);
-  --accent-fg: #0b1020;
+  --accent: #ffffff;
+  --accent-hover: #e4e4e4;
+  --accent-soft: rgba(255, 255, 255, 0.12);
+  --accent-fg: #111111;
+  --accent-fill: linear-gradient(180deg, #ffffff 0%, #d9d9d9 100%);
+  --accent-fill-hover: linear-gradient(180deg, #ffffff 0%, #ebebeb 100%);
+  --accent-border: rgba(255, 255, 255, 0.28);
+  --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 6px 16px rgba(0, 0, 0, 0.35);
 
   --ok: #4ac26b;
   --ok-soft: rgba(46, 160, 67, 0.16);
@@ -135,7 +145,7 @@ button {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s ease, border-color 0.12s ease, transform 0.06s ease;
+  transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease, transform 0.06s ease;
 }
 .btn:hover:not(:disabled) {
   background: var(--bg-hover);
@@ -143,15 +153,19 @@ button {
 .btn:active:not(:disabled) {
   transform: translateY(0.5px);
 }
+/* 主按钮：纸白 + 灰渐变 + 阴影，按下时阴影收浅 */
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-fill);
+  border-color: var(--accent-border);
   color: var(--accent-fg);
-  box-shadow: 0 1px 2px rgba(79, 110, 247, 0.35);
+  box-shadow: var(--accent-shadow);
 }
 .btn.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--accent-fill-hover);
+  border-color: var(--accent-border);
+}
+.btn.primary:active:not(:disabled) {
+  box-shadow: var(--shadow-sm);
 }
 .btn.ghost {
   border-color: transparent;
@@ -847,15 +861,16 @@ html.platform-mac .titlebar > .titlebar-project:first-child {
 }
 .chat-message.user .chat-content {
   max-width: 74%;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--accent-fg);
+  border: 1px solid var(--accent-border);
   padding: 9px 13px;
   border-radius: 14px 14px 4px 14px;
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 13.5px;
   line-height: 1.55;
-  box-shadow: 0 1px 2px rgba(79, 110, 247, 0.25);
+  box-shadow: var(--accent-shadow);
 }
 .chat-message.assistant .chat-role {
   display: inline-flex;

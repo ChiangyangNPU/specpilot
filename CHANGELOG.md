@@ -19,6 +19,10 @@
 - **应用标识**：纸飞机图标 `src/assets/mark.svg` 唯一矢量源，Tauri CLI 导出 PNG/ICO/ICNS 及 Windows Store 图标
 - **应用内更新**：`tauri-plugin-updater` + minisign 签名校验、Gitee/GitHub 双源端点、自定义 `-Fix-N` 版本比较、后台自动检查开关、检查/下载/安装流程、更新重启前保存未保存编辑器标签的握手、签名发版构建与 `latest.json` 生成脚本
 
+### 变更
+
+- **强调色改为应用图标同款黑白灰**：去掉蓝色 `--accent`，改为「墨色 + 纸白」体系——链接 / 选中项 / 聚焦边框 / 圆点用墨色（深色主题为纯白），主按钮与用户消息气泡用纸白 + 灰渐变（图标 fold 渐变）+ 阴影，按下时阴影收浅；新增 `--accent-fill` / `--accent-fill-hover` / `--accent-border` / `--accent-shadow` token，液态玻璃两套预设同步换用，护眼米黄 / 护眼绿保持原实色
+
 ### 修复
 
 - 文件树点击打开文件后未切换到编辑器视图，导致点击无反应
