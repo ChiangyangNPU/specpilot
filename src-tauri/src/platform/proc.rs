@@ -235,14 +235,24 @@ mod tests {
     #[tokio::test]
     async fn timeout_kills_job_object_tree() {
         let dir = tempfile::tempdir().unwrap();
-        // 直接用 ping.exe（30 次约 29s），不经 cmd 转义，避免外壳立即返回
+        // 直接用 ping.exe（30 次约 29s）；Windows 子进程需要 SystemRoot/PATH 才能正常运行
+        let env = vec![
+            (
+                "SystemRoot".to_string(),
+                std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()),
+            ),
+            (
+                "PATH".to_string(),
+                std::env::var("PATH").unwrap_or_default(),
+            ),
+        ];
         let args = vec!["-n".to_string(), "30".to_string(), "127.0.0.1".to_string()];
         let started = std::time::Instant::now();
         let res = run_command(
             Path::new("ping"),
             &args,
             dir.path(),
-            &[],
+            &env,
             Duration::from_millis(800),
         )
         .await;
