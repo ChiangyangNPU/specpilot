@@ -7,6 +7,7 @@ use tauri::State;
 
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::platform::proc::without_console;
 use crate::skill::{self, SkillSource, SkillStatus};
 
 fn load_source(state: &State<'_, AppState>) -> Option<SkillSource> {
@@ -49,14 +50,14 @@ fn current_status(state: &State<'_, AppState>) -> SkillStatus {
         return st;
     };
     let (commit, commit_date) = {
-        let out = std::process::Command::new("git")
+        let out = without_console(std::process::Command::new("git"))
             .current_dir(&dir)
             .args(["rev-parse", "HEAD"])
             .output();
         match out {
             Ok(o) if o.status.success() => {
                 let commit = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                let date = std::process::Command::new("git")
+                let date = without_console(std::process::Command::new("git"))
                     .current_dir(&dir)
                     .args(["log", "-1", "--format=%cs"])
                     .output()

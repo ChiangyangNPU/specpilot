@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::platform::env::{build_base_env, current_env};
+use crate::platform::proc::without_console;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -64,7 +65,7 @@ pub struct PullResult {
 }
 
 fn git(args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = without_console(Command::new("git"));
     cmd.args(args);
     if let Some(c) = cwd {
         cmd.current_dir(c);

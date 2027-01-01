@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::platform::env::{build_base_env, current_env};
+use crate::platform::proc::without_console;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,7 +54,7 @@ pub enum GitMergeResultKind {
 }
 
 fn git_cmd(root: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = without_console(Command::new("git"));
     cmd.current_dir(root).args(args);
     cmd.env_clear();
     for (k, v) in build_base_env(&current_env()) {

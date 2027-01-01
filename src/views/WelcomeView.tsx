@@ -5,14 +5,14 @@ import markUrl from "../assets/mark.svg";
 import { useAppStore } from "../stores/app-store";
 
 export default function WelcomeView() {
-  const { projects, agents, refreshProjects, refreshAgents, openProject, removeRecent, loadSettings } =
+  const { projects, agents, refreshProjects, openProject, removeRecent, loadSettings } =
     useAppStore();
 
+  // agents 的探测（要启动 CLI 子进程）只在 App 挂载时由 App.tsx 触发一次，这里不重复
   useEffect(() => {
     void refreshProjects();
-    void refreshAgents();
     void loadSettings();
-  }, [refreshProjects, refreshAgents, loadSettings]);
+  }, [refreshProjects, loadSettings]);
 
   const pickFolder = async () => {
     const selected = await open({ directory: true, multiple: false });

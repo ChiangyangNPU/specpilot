@@ -81,6 +81,16 @@ fn extra_path_dirs() -> Vec<std::path::PathBuf> {
         dirs.push(h.join(".bun/bin"));
         dirs.push(h.join(".volta/bin"));
     }
+    // Windows：npm / pnpm 的全局 bin 默认目录
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("pnpm"));
+        }
+    }
     dirs
 }
 

@@ -14,8 +14,25 @@ use process_wrap::tokio::JobObject;
 #[cfg(unix)]
 use process_wrap::tokio::ProcessGroup;
 
+/// Windows：子进程不分配控制台窗口。GUI 进程启动 cmd / node / git 等控制台程序时默认会弹出黑窗。
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// 包装后的子进程（Unix 进程组 / Windows Job Object）。
 pub type TreeChild = Box<dyn ChildWrapper>;
+
+/// 隐藏子进程的控制台窗口（Windows 设置 `CREATE_NO_WINDOW`；其他平台原样返回）。
+#[cfg(windows)]
+pub fn without_console(mut cmd: std::process::Command) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(windows))]
+pub fn without_console(cmd: std::process::Command) -> std::process::Command {
+    cmd
+}
 
 /// 以进程树方式启动子进程（stdin/stdout/stderr 均为 piped）。
 pub fn spawn_tree(
@@ -34,6 +51,8 @@ pub fn spawn_tree(
         c.stdin(Stdio::piped());
         c.stdout(Stdio::piped());
         c.stderr(Stdio::piped());
+        #[cfg(windows)]
+        c.creation_flags(CREATE_NO_WINDOW);
     });
     #[cfg(unix)]
     {

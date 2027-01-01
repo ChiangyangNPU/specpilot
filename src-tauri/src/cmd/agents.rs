@@ -12,6 +12,7 @@ use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::platform::cli_find::find_cli;
 use crate::platform::env::{build_agent_env, current_env};
+use crate::platform::proc::without_console;
 use crate::platform::sandbox::{capability_current, SandboxCapability};
 use crate::store::now_ms;
 
@@ -47,7 +48,7 @@ pub struct AgentStatusDto {
 }
 
 fn run_captured(exe: &PathBuf, args: &[&str], agent_id: &str) -> Option<(bool, String)> {
-    let mut cmd = Command::new(exe);
+    let mut cmd = without_console(Command::new(exe));
     cmd.args(args);
     cmd.env_clear();
     for (k, v) in build_agent_env(agent_id, &current_env()) {
@@ -182,14 +183,15 @@ fn apply_stored_settings(state: &State<'_, AppState>, agents: &mut [AgentStatusD
     }
 }
 
-#[tauri::command]
+/// 探测 CLI 需要启动子进程（Windows 上是 cmd → node），放在工作线程执行，避免阻塞主线程卡住界面。
+#[tauri::command(async)]
 pub fn list_agents(state: State<'_, AppState>) -> Vec<AgentStatusDto> {
     let mut agents = detect_all();
     apply_stored_settings(&state, &mut agents);
     agents
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn refresh_agents(state: State<'_, AppState>) -> Vec<AgentStatusDto> {
     let mut agents = detect_all();
     apply_stored_settings(&state, &mut agents);

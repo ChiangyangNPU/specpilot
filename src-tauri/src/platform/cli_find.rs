@@ -10,22 +10,24 @@ const FIXED_CANDIDATES_UNIX: &[&str] = &[
     "~/.npm-global/bin",
 ];
 
-/// PATH 中可执行文件查找（Windows 上尝试 PATHEXT 后缀）。
+/// PATH 中可执行文件查找（Windows 上按 PATHEXT 后缀展开）。
 pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
-    let exts: Vec<String> = if cfg!(windows) {
+    let mut exts: Vec<String> = if cfg!(windows) {
         let pathext =
             std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
-        let mut v: Vec<String> = vec![String::new()];
-        v.extend(
-            pathext
-                .split(';')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_ascii_lowercase()),
-        );
-        v
+        pathext
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .collect()
     } else {
         vec![String::new()]
     };
+    // Windows 上 npm 的全局 bin 会同时生成无扩展名的 sh shim 与 .cmd：
+    // 前者 is_file() 为真却无法执行（os error 193），所以无扩展名只允许自带扩展名的名称按原名匹配。
+    if !cfg!(windows) || Path::new(name).extension().is_some() {
+        exts.insert(0, String::new());
+    }
     for dir in std::env::split_paths(path_var) {
         for ext in &exts {
             let mut fname = name.to_string();
@@ -120,5 +122,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_string_lossy().to_string();
         assert!(find_cli("nope-xyz-123", Some(&path)).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_skips_extensionless_npm_shim_in_favor_of_cmd() {
+        // npm 在 Windows 全局 bin 同时生成无扩展名 sh shim 与 .cmd，只有 .cmd 可执行
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("fakeclaude"), "#!/bin/sh\necho fake\n").unwrap();
+        std::fs::write(
+            dir.path().join("fakeclaude.cmd"),
+            "@echo off\r\necho fake\r\n",
+        )
+        .unwrap();
+        let path = dir.path().to_string_lossy().to_string();
+        let found = find_cli("fakeclaude", Some(&path)).unwrap();
+        assert_eq!(found.extension().unwrap(), "cmd", "picked: {found:?}");
+        // 自带扩展名的名称仍按原名直接匹配
+        let exact = find_cli("fakeclaude.cmd", Some(&path)).unwrap();
+        assert_eq!(exact.file_name().unwrap(), "fakeclaude.cmd");
     }
 }
