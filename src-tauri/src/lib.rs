@@ -1,6 +1,12 @@
 //! SpecPilot —— 个人研发工作台（Tauri 2 后端入口）。
 
+use std::sync::OnceLock;
+use std::time::Instant;
+
 use tauri::Manager;
+
+/// 进程启动时刻（供冷启动打点命令 report_ready 计算耗时）
+pub static APP_START: OnceLock<Instant> = OnceLock::new();
 
 pub mod agent;
 pub mod app_state;
@@ -35,6 +41,7 @@ fn initial_auto_check_update(state: &app_state::AppState) -> bool {
 }
 
 pub fn run() {
+    let _ = APP_START.set(Instant::now());
     let state = app_state::AppState::new_default();
     let auto_check_update = initial_auto_check_update(&state);
     let app = tauri::Builder::default()
@@ -118,6 +125,7 @@ pub fn run() {
             cmd::window::win_minimize,
             cmd::window::win_max_toggle,
             cmd::window::win_close,
+            cmd::window::report_ready,
             cmd::settings::update_settings,
             updater::update_check,
             updater::update_download,

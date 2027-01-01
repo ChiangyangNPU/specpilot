@@ -241,8 +241,16 @@ pub fn parse_line(line: &str, state: &mut ClaudeParseState) -> Vec<AgentEvent> {
         }
         "result" => {
             let subtype = value.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+            let result_text = value.get("result").and_then(|v| v.as_str()).unwrap_or("");
+            let is_error = value
+                .get("is_error")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             state.saw_delta = false;
-            if subtype == "success" {
+            // 真实 CLI 在未登录时也会输出 subtype=success 但 is_error=true、
+            // result 为 "Not logged in · Please run /login"，不能按 Completed 处理
+            let success = subtype == "success" && !is_error && !is_auth_error(result_text);
+            if success {
                 let final_text = value
                     .get("result")
                     .and_then(|v| v.as_str())
@@ -260,11 +268,6 @@ pub fn parse_line(line: &str, state: &mut ClaudeParseState) -> Vec<AgentEvent> {
                     cost_usd: value.get("total_cost_usd").and_then(|v| v.as_f64()),
                 }]
             } else {
-                let result_text = value.get("result").and_then(|v| v.as_str()).unwrap_or("");
-                let is_error = value
-                    .get("is_error")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
                 let hay = format!(
                     "{subtype} {result_text} {}",
                     if is_error { "is_error" } else { "" }
@@ -504,6 +507,18 @@ mod tests {
             &mut st,
         );
         assert!(matches!(&ev[0], AgentEvent::Error { code, .. } if code == "AGENT_TURN_FAILED"));
+
+        // 真实 CLI 未登录：subtype=success 但 is_error=true，result 提示 Not logged in
+        let ev = parse_line(
+            &line(serde_json::json!({
+                "type": "result", "subtype": "success", "is_error": true,
+                "result": "Not logged in · Please run /login"
+            })),
+            &mut st,
+        );
+        assert!(
+            matches!(&ev[0], AgentEvent::Error { code, fatal: true, .. } if code == "AGENT_NOT_LOGGED_IN")
+        );
     }
 
     #[test]

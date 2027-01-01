@@ -364,7 +364,15 @@ specpilot v0.0.1
 └── [dev] tempfile v3.27.0
 ```
 
-**测试与构建快照**：Rust `cargo test` 148 passed / 0 failed / 1 ignored；前端 vitest 13 文件 / 49 用例；fmt/clippy/tsc/eslint/check-i18n/build 全 0；`dist:tauri:mac:signed` 成功（0.0.1）。
+**测试与构建快照**：Rust `cargo test` 148 lib passed + 3 fixtures 集成 passed / 1 ignored；前端 vitest 13 文件 / 49 用例；fmt/clippy/tsc/eslint/check-i18n/build 全 0；`dist:tauri:mac:signed` 成功（0.0.1）。
+
+### 11.11 实测记录（冷启动 / 覆盖率 / 真实 CLI 夹具）
+
+- **冷启动（TC-84 / T43）**：`scripts/perf-smoke.mjs` 在 macOS 桌面会话自动 spawn release app（全新 `SPECPILOT_DATA_DIR` 临时目录 + `SPECPILOT_STARTUP_FILE` 标记），前端首帧渲染后经 `App.tsx` `requestAnimationFrame` 调 `cmd::window::report_ready` 记录自 `APP_START` 起耗时；实测 `cold_start_ms=985`（wall 1656ms，预算 3000ms）PASS；同脚本 `tree_10k_ms=32`（预算 2000）PASS、`stream_latency=PASS`（预算 300ms）。`app_state::default_data_dir` 支持 `SPECPILOT_DATA_DIR` 覆盖以便隔离测量。
+- **覆盖率（TC-87 / T45）**：
+  - 前端 `npx vitest run --coverage`：13 文件 49 用例通过，生成 `coverage/coverage-summary.json`（`src/lib` 行覆盖 86.97%）。
+  - Rust `cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only`（`llvm-tools-preview` + `cargo-llvm-cov 0.9.4`）：核心模块行覆盖率全部 ≥70%——`pipeline/engine.rs` 89.66%、`gate/evaluate.rs` 90.46%、`agent/{claude,codex,event,login,spawn}` 93.38/81.10/100/91.28/100%、`skill/mod.rs` 77.30%、`gitx/mod.rs` 89.09%、`platform/paths.rs` 93.44%、`platform/env.rs` 97.18%、`store/mod.rs` 95.78%、`redact.rs` 100%；全仓合计 61.81%（命令/actor/updater 等未单测部分拉低，非核心阈值项）。
+- **真实 CLI 夹具（T9）**：`src-tauri/tests/fixtures/{claude,codex}` 录制 Claude 2.1.358 与 codex-cli 0.180.0 的 new-session / resume / tool-call / cancel / not-logged-in 场景；`tests/fixtures.rs` 3 项校验通过；录制中发现并修复 3 个真实 CLI 差异（`--verbose`、codex resume 参数、Claude `is_error`+`success` 鉴权判定；详见 02-design §11.3 与 06 报告 BUG-18～20）。
 
 **数据目录布局**（`app_state.rs::default_data_dir`）：
 - macOS `~/Library/Application Support/SpecPilot`；Windows `%APPDATA%\SpecPilot`；Linux `~/.local/share/SpecPilot`（失败回退系统临时目录 `SpecPilot`）。

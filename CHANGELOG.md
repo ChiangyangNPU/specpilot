@@ -22,6 +22,9 @@
 - 文件树点击打开文件后未切换到编辑器视图，导致点击无反应
 - `codex login status` 对 CC Switch 自定义供应商误报未登录，改为结合 `~/.codex/config.toml` 判断
 - GUI 启动时 PATH 缺少 `/opt/homebrew/bin` 导致 Codex CLI 探测失败
+- Claude CLI 2.1.358 需传 `--verbose` 才能配合 `--print --output-format stream-json`（真实 CLI 夹具录制发现）
+- Codex 0.180 `exec resume` 不接受 `-C/--sandbox`，续聊参数改用 `-c sandbox_mode="workspace-write"`
+- Claude 未登录（`subtype=success` 但 `is_error=true`）正确判为 `AGENT_NOT_LOGGED_IN`；Codex `turn.*` 标记不再产生 Unknown
 
 ### 工程与质量
 

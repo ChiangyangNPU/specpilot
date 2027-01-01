@@ -386,11 +386,11 @@ pub fn transition(
             let Some(tidx) = find_index(def, &target_stage) else {
                 return (next, effects);
             };
-            for i in tidx..def.stages.len() {
-                next.stages[i].status = StageStatus::Pending;
-                next.stages[i].end_status = None;
-                next.stages[i].task_id = None;
-                next.stages[i].feedback = None;
+            for stage in next.stages.iter_mut().skip(tidx) {
+                stage.status = StageStatus::Pending;
+                stage.end_status = None;
+                stage.task_id = None;
+                stage.feedback = None;
             }
             next.waiting = None;
             next.tripped = false;

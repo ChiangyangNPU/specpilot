@@ -310,6 +310,10 @@ pub fn parse_line(line: &str, _state: &mut CodexParseState) -> Vec<AgentEvent> {
     }
 
     let top_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    // codex 0.180 exec --json 的回合起止标记：不作为事件（完成态由进程退出收口）
+    if matches!(top_type, "turn.started" | "turn.completed") {
+        return Vec::new();
+    }
     if top_type == "error" {
         let message = v
             .get("message")
@@ -460,6 +464,10 @@ mod tests {
 
         let ev = p(serde_json::json!({"type": "error", "message": "boom"}));
         assert!(matches!(&ev[0], AgentEvent::Error { code, .. } if code == "AGENT_TURN_FAILED"));
+
+        // codex 0.180 的 turn.started / turn.completed 回合标记不发射事件
+        assert!(p(serde_json::json!({"type": "turn.started"})).is_empty());
+        assert!(p(serde_json::json!({"type": "turn.completed", "usage": {}})).is_empty());
 
         let mut st = CodexParseState::new();
         let ev = parse_line("not json", &mut st);

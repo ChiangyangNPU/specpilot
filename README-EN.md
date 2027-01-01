@@ -69,8 +69,8 @@ Pipeline skill content is not stored in this repository; the app pulls it from t
 
 ### Engineering & quality
 
-- 148 Rust unit tests and 49 front-end vitest cases; fmt, clippy, tsc, eslint, i18n check, production build and signed build all pass
-- Performance smoke: `node scripts/perf-smoke.mjs` (10k-file tree ≤ 2 s, streaming latency ≤ 300 ms; cold start pending desktop-session measurement)
+- 151 Rust tests (148 unit + 3 fixture integration) and 49 front-end vitest cases; fmt, clippy, tsc, eslint, i18n check, production build and signed build all pass; core-module line coverage ≥ 70% (see docs/06-test-report.md)
+- Performance smoke: `node scripts/perf-smoke.mjs` (10k-file tree ≤ 2 s, streaming latency ≤ 300 ms, cold start to first interactive frame ≤ 3 s — measured 985 ms on macOS)
 - Pre-commit hook `.githooks/pre-commit` (cargo fmt for Rust changes, tsc for front-end/script changes)
 - Release workflow `.github/workflows/release.yml` (tag `v*` triggers signed dual-platform builds, `latest.json` generation and GitHub/Gitee releases)
 

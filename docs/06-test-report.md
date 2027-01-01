@@ -256,6 +256,9 @@
 | BUG-15 | 文件树点击文件打开不了、界面无变化 | `openFile` 只更新 tabs/activePath，未把 `centerMode` 切到 `editor`，界面停留在聊天页 | 新开/重复点击已有标签均切 `centerMode: "editor"` | `src/stores/app-store.test.ts`（3 例） |
 | BUG-16 | Codex 可用但 SpecPilot 显示未登录（CC Switch 自定义供应商） | `codex login status` 只查 ChatGPT 登录态；CC Switch 在 `~/.codex/config.toml` 写自定义 provider + bearer token，无 `auth.json` | 解析 `CODEX_HOME/~/.codex/config.toml`：`experimental_bearer_token` / `env_key` / `requires_openai_auth=false` 判可用；`OPENAI_API_KEY` 兜底；CLI 已登录优先 | `agent::login` 6 例 + `cmd::agents` 1 例 |
 | BUG-17 | GUI 启动时 Codex CLI 探测失败 | GUI 进程 PATH 缺少 `/opt/homebrew/bin`，npm 版 codex 脚本 `#!/usr/bin/env node` 找不到 node | `platform/env.rs` PATH 补齐 + `cli_find` 使用补齐后 PATH | Rust 单测；本机实机验证 |
+| BUG-18 | 真实 Claude CLI（2.1.358）无法启动对话：退出报 `--print, --output-format=stream-json requires --verbose` | `agent/spawn.rs::claude_args` 未传 `--verbose` | 增加 `--verbose` 参数 | `agent::spawn` 参数单测；真实夹具录制成功（claude/*.jsonl） |
+| BUG-19 | 真实 Codex CLI（0.180.0）续聊失败：`exec resume` 报 `unexpected argument '--sandbox'` | `codex_args` 在 resume 路径仍追加 `-C` 与 `--sandbox`，该子命令不支持 | resume 路径不传 `-C`，沙箱改用 `-c sandbox_mode="workspace-write"` | `agent::spawn::codex_new_and_resume_args`；真实 `codex/resume.jsonl` 录制成功 |
+| BUG-20 | Claude 未登录场景被解析为 `Completed` 而非 `Error{AGENT_NOT_LOGGED_IN}`；Codex `turn.started/turn.completed` 被记为 Unknown | 真实 CLI 未登录时 `subtype=success` 但 `is_error=true` + `result="Not logged in…"`；turn 标记未列入忽略 | `claude.rs` success 分支前判定 `is_error`/鉴权文本；`codex.rs` 忽略 turn 标记 | 单测回归 + `tests/fixtures.rs::parse_all_fixtures` 真实夹具 |
 
 ### 11.2 功能/交互增量（人工验收项，检查点 2 走查）
 
@@ -269,18 +272,23 @@
 
 | 项目 | 结果 |
 |------|------|
-| Rust `cargo test` | 148 passed / 0 failed / 1 ignored（基准） |
-| Rust fmt / clippy | `cargo fmt --check` 0；`cargo clippy --all-targets -- -D warnings` 0 |
+| Rust `cargo test` | 148 lib passed + 3 fixtures 集成 passed / 0 failed / 1 ignored |
+| Rust fmt / clippy | `cargo fmt --check` 0；`cargo clippy --all-targets -- -D warnings` 0（Rust 1.101.0 复现并修复 `needless_range_loop`） |
 | 前端 vitest | 13 文件 / 49 用例全过（新增 layout/tree/terminal-store/update-store/app-store/hotkeys 用例） |
+| 代码覆盖率（T45/TC-87） | 前端 `npx vitest run --coverage` 生成报告（`src/lib` 行覆盖 86.97%）；Rust `cargo llvm-cov --summary-only` 核心模块行覆盖均 ≥70%（pipeline/engine 89.66%、gate/evaluate 90.46%、agent/claude 93.38%、agent/codex 81.10%、agent/login 91.28%、skill 77.30%、gitx 89.09%、platform/paths 93.44%、store 95.78%、redact 100%；全仓合计 61.81%） |
+| 冷启动（TC-84/T43） | `node scripts/perf-smoke.mjs`：`cold_start_ms=985`（wall 1656ms，预算 3000ms）PASS；`tree_10k_ms=32` PASS；`stream_latency=PASS` |
+| 真实 CLI 夹具（T9） | `src-tauri/tests/fixtures/{claude,codex}/*.jsonl` + `manifest.json` 入库；`tests/fixtures.rs` 3 项通过；录制中发现并修复 BUG-18～20 |
 | 静态检查 | `npx tsc --noEmit` 0；`npx eslint .` 0；`node scripts/check-i18n.mjs --fixture` 0 |
 | 构建 | `npm run build` 0；`npm run dist:tauri:mac:signed` 0（版本 0.0.1：app 21.83 MiB、dmg 7.59 MiB、`SpecPilot.app.tar.gz` 7.80 MiB + `.sig`） |
 | 签名/元数据 | 公钥与 `~/.tauri/specpilot-updater.key.pub` 一致；`scripts/make-tauri-latest.mjs` 生成 `latest.json` 验证通过；`extract-release-notes.mjs --strict` 在 `[Unreleased]` 未转正前按预期失败（发版前转正） |
 | 发布链路 | `.github/workflows/release.yml` YAML 解析通过；未推送、未打 tag、未发布（按用户要求不发布版本） |
 
-### 11.4 仍未验证（待检查点 2 人工处置）
+### 11.4 仍未验证 / 已补验证
 
-- GUI 人工走查 14 条旧 BLOCKED + 本节新增交互项（需用户实机走查）
-- 真实 Claude / Codex CLI 端到端（含取消看门狗回归 TC-12/95）
-- Windows 实机（TC-08/91 及签名构建）
-- 代码行覆盖率（缺 `cargo-llvm-cov`）、冷启动实测（TC-84）
-- 发布链路未实际运行（无 tag/Release）；更新端点在新版本发布前 404，属预期
+- 已补：冷启动实测（TC-84：985ms PASS）、代码覆盖率（TC-87 核心模块 ≥70%）、真实 CLI 夹具录制与解析（T9，含 3 个真实 CLI 缺陷修复）
+- 仍需检查点 2 人工处置：
+  - GUI 人工走查旧 BLOCKED + 本节新增交互项（需用户实机走查）
+  - 真实 Claude / Codex CLI 应用内端到端（含取消看门狗回归 TC-12/95；录制夹具时已验证 CLI 参数与解析）
+  - Windows 实机（TC-08/91、VA-15 脚本 `scripts/va15-sandbox-check.ps1`、签名构建）
+  - GitHub Actions 双平台矩阵全绿（T3/T45）
+  - 发布链路未实际运行（无 tag/Release）；更新端点在新版本发布前 404，属预期

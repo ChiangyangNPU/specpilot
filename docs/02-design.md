@@ -2011,9 +2011,9 @@ specpilot/
 |------|------|------|----------|
 | VA-1 | claude `--settings <file>`（内容 `{"sandbox":{"enabled":true}}`）在 `-p` 模式下对 Bash 的写沙箱生效 | macOS 上"工作区内自动"档在 Claude 上的越界拒绝；证伪则该档降级为"命令不受限"并按 4.3.6 横幅提示 | 本机 `claude -p --settings <文件> --output-format stream-json` 让其写工作目录外文件，看是否被拒 |
 | VA-2 | codex 0.180 非交互模式默认不提示审批，`-c approval_policy="never"` 可显式关闭 | "工作区内自动"档越界命令被拒而非挂起 | `codex exec --json -s workspace-write -c approval_policy="never"` 执行越界写命令，观察 `status` 为 Declined 或 Failed |
-| VA-3 | claude `tool_result.content` 含 `Exit code N` 文本；Write 新建文件与 Edit 的区分依据 | 工具卡片退出码与文件改动类型 | 录制夹具 |
-| VA-4 | claude `--resume <id>` 配合 `--print --output-format stream-json` 只回放新回合 | 续聊不重复渲染历史 | 录制夹具 |
-| VA-5 | codex `--json` 在 0.180 的事件命名（`msg.type` 与 `item.*` 两套）及字段名；`-o <file>` 写出的是最后一条 agent 消息 | 映射表 4.3.4 与状态块解析 | 录制夹具，解析器同时支持两套 |
+| VA-3 | claude `tool_result.content` 含 `Exit code N` 文本；Write 新建文件与 Edit 的区分依据 | 工具卡片退出码与文件改动类型 | 录制夹具（2027-01-01：`claude/tool-call.jsonl` 证实 tool_use/tool_result 结构；失败退出码与 Write/Edit 判据待补录） |
+| VA-4 | claude `--resume <id>` 配合 `--print --output-format stream-json` 只回放新回合 | 续聊不重复渲染历史 | **已证实**（2027-01-01 `claude/resume.jsonl`：仅新回合行，无历史回放） |
+| VA-5 | codex `--json` 在 0.180 的事件命名（`msg.type` 与 `item.*` 两套）及字段名；`-o <file>` 写出的是最后一条 agent 消息 | 映射表 4.3.4 与状态块解析 | **部分证实**（2027-01-01 夹具：0.180 实际输出顶层 `thread.started`/`turn.*`/`item.*`，命令工具为 `command_execution`；`-o` 与 `msg.*` 旧格式保留解析器兼容，未单独复录） |
 | VA-6 | （已核实，撤销）本机实测：`claude auth status --json` 输出 JSON 含 `loggedIn`；`codex login status` 输出纯文本 "Not logged in" 或 "Logged in using …" 且退出码恒为 0 | 登录态按文本解析（4.3.7 已按此设计） | — |
 | VA-7 | Windows 上 which 解析 `.cmd` 与 Rust std 批处理参数转义在 process-wrap 下行为一致；经 `.cmd` 传入 `--settings <文件路径>` 不被改写 | AC-2.4 | windows-latest CI 单测加实机 |
 | VA-8 | portable-pty 0.9 在 Windows 上 ConPTY + Job Object 能保证关闭后进程树无残留 | AC-6.3 | `#[cfg(windows)]` 单测在 windows-latest CI 执行，加实机 |
@@ -2024,6 +2024,20 @@ specpilot/
 | VA-13 | tauri-plugin-dialog 的 `blocking_pick_folder` 方法名与 `FilePath` 转换 | 项目打开入口 | docs.rs |
 | VA-14 | Windows 上 `cmd.exe /C` 执行 npm 脚本的输出编码与 pwsh 的 UTF-8 行为 | AC-6.2 中文渲染与命令输出显示 | Windows 实机；对策：pwsh 7 默认 UTF-8、cmd 前置 `chcp 65001` |
 | VA-15 | Windows 上两家 CLI 的写沙箱可用性与一次性提权配置：claude sandbox 在 Windows 是否可用；codex 沙箱在 Windows 是否需要一次性提权（评审 P1-19） | 4.3.6 有效行为矩阵的 Windows 两行；证伪则 Windows 上"工作区内自动"恒为"命令不受限"并横幅提示 | Windows 实机各跑一次越界写命令；核实前矩阵按"不可用"处理 |
+
+### 11.3 真实 CLI 夹具与验证结论（T9，2027-01-01）
+
+- 录制环境：Claude Code `2.1.358`、codex-cli `0.180.0`（本机 macOS）。
+- 夹具目录：`src-tauri/tests/fixtures/{claude,codex}/*.jsonl` + `src-tauri/tests/fixtures/manifest.json`（含每个夹具的 agent / 场景 / 设计表映射 / 期望行特征 / 期望 AgentEvent）。
+  - claude：`new-session`、`resume`、`tool-call`、`cancel`、`not-logged-in`
+  - codex：`new-session`、`resume`、`tool-call`、`cancel`、`not-logged-in.stderr.txt`
+- 验证测试：`src-tauri/tests/fixtures.rs`（`jsonl_valid` 每行 JSON 可解析且覆盖行特征、`manifest` 与 §4.3.3 / §4.3.4 逐项对应且目录无未登记夹具、`parse_all_fixtures` 交给解析器得到预期 AgentEvent）。
+- 录制中发现并修复的真实 CLI 差异（对应 06 报告 BUG-18～BUG-20）：
+  - Claude 2.1.358：`--print` 搭配 `--output-format stream-json` 必须带 `--verbose`，否则直接报错退出 → `agent/spawn.rs::claude_args` 增加 `--verbose`；
+  - Claude 未登录：输出 `subtype=success` 但 `is_error=true`、`result="Not logged in · Please run /login"` → `agent/claude.rs` 在 `success` 分支前识别 `is_error`/鉴权文本，映射为 `Error{AGENT_NOT_LOGGED_IN}`；
+  - Codex 0.180：`exec resume` 子命令不接受 `-C/--cd` 与 `--sandbox`（会报 `unexpected argument`）→ resume 路径改用 `-c sandbox_mode="workspace-write"`，cwd 仅在新建会话传 `-C`；
+  - Codex 0.180：`turn.started` / `turn.completed` 回合标记不发射事件（避免 Unknown 噪声；完成态仍由进程退出收口）。
+- VA-15（Windows 沙箱实机核查）：脚本 `scripts/va15-sandbox-check.ps1` + 记录模板 `docs/va15-windows-sandbox-check.md`，待 Windows 实机执行后回填结论（矩阵暂按“不可用/命令不受限”处理）。
 
 ## 12. 需求覆盖对照表
 

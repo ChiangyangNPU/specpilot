@@ -44,6 +44,12 @@ pub struct AppState {
 /// 应用数据目录：macOS `~/Library/Application Support/SpecPilot`；
 /// Windows `%APPDATA%\\SpecPilot`；其他 `~/.local/share/SpecPilot`。
 pub fn default_data_dir() -> PathBuf {
+    // 测试/冷启动打点可显式指定数据目录（避免污染用户数据）
+    if let Ok(dir) = std::env::var("SPECPILOT_DATA_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         if let Ok(home) = std::env::var("HOME") {

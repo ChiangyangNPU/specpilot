@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "recordedAt": "2027-01-01",
+  "cliVersions": {
+    "claude": "2.1.358 (Claude Code)",
+    "codex": "codex-cli 0.180.0"
+  },
+  "mapping": {
+    "claude": "docs/02-design.md §4.3.3",
+    "codex": "docs/02-design.md §4.3.4"
+  },
+  "fixtures": [
+    {
+      "agent": "claude",
+      "file": "claude/new-session.jsonl",
+      "format": "jsonl",
+      "scenario": "new-session",
+      "designSection": "4.3.3",
+      "description": "新会话简单问答（--session-id，含 system/hook、stream_event 增量与 result）",
+      "expectTypes": ["system/init", "stream_event/content_block_delta", "result/success"],
+      "expectEvents": ["SessionStarted", "TextDelta", "Completed"]
+    },
+    {
+      "agent": "claude",
+      "file": "claude/resume.jsonl",
+      "format": "jsonl",
+      "scenario": "resume",
+      "designSection": "4.3.3",
+      "description": "续聊（--resume <session-id>）",
+      "expectTypes": ["system/init", "stream_event/content_block_delta", "result/success"],
+      "expectEvents": ["SessionStarted", "TextDelta", "Completed"]
+    },
+    {
+      "agent": "claude",
+      "file": "claude/tool-call.jsonl",
+      "format": "jsonl",
+      "scenario": "tool-call",
+      "designSection": "4.3.3",
+      "description": "Bash 工具调用（tool_use + user.tool_result）",
+      "expectTypes": ["system/init", "assistant", "user", "result/success"],
+      "expectEvents": ["SessionStarted", "ToolCallStart", "ToolCallEnd", "Completed"]
+    },
+    {
+      "agent": "claude",
+      "file": "claude/cancel.jsonl",
+      "format": "jsonl",
+      "scenario": "cancel",
+      "designSection": "4.3.3",
+      "description": "运行中收到 SIGINT 取消（[Request interrupted by user for tool use] + error_during_execution）",
+      "expectTypes": ["system/init", "assistant", "user", "result/error_during_execution"],
+      "expectEvents": ["SessionStarted", "ToolCallStart", "Error"]
+    },
+    {
+      "agent": "claude",
+      "file": "claude/not-logged-in.jsonl",
+      "format": "jsonl",
+      "scenario": "not-logged-in",
+      "designSection": "4.3.3",
+      "description": "未登录错误（CLAUDE_CONFIG_DIR 指向空目录：subtype=success 但 is_error=true，result=Not logged in）”",
+      "expectTypes": ["system/init", "assistant", "result/success"],
+      "expectEvents": ["SessionStarted", "Error"]
+    },
+    {
+      "agent": "codex",
+      "file": "codex/new-session.jsonl",
+      "format": "jsonl",
+      "scenario": "new-session",
+      "designSection": "4.3.4",
+      "description": "新会话（item.completed agent_message + turn 标记）",
+      "expectTypes": ["thread.started", "turn.started", "item.completed/agent_message"],
+      "expectEvents": ["SessionStarted", "TextDelta"]
+    },
+    {
+      "agent": "codex",
+      "file": "codex/resume.jsonl",
+      "format": "jsonl",
+      "scenario": "resume",
+      "designSection": "4.3.4",
+      "description": "续聊（exec resume <thread-id>）",
+      "expectTypes": ["thread.started", "item.completed/agent_message"],
+      "expectEvents": ["SessionStarted", "TextDelta"]
+    },
+    {
+      "agent": "codex",
+      "file": "codex/tool-call.jsonl",
+      "format": "jsonl",
+      "scenario": "tool-call",
+      "designSection": "4.3.4",
+      "description": "shell 命令执行（item.started/completed command_execution + tool_call 噪声项）",
+      "expectTypes": ["thread.started", "item.started/command_execution", "item.completed/command_execution", "item.completed/agent_message"],
+      "expectEvents": ["SessionStarted", "ToolCallStart", "ToolCallEnd", "TextDelta"]
+    },
+    {
+      "agent": "codex",
+      "file": "codex/cancel.jsonl",
+      "format": "jsonl",
+      "scenario": "cancel",
+      "designSection": "4.3.4",
+      "description": "运行中收到 SIGINT 取消（仅记录到命令开始与中断）",
+      "expectTypes": ["thread.started", "item.started/command_execution"],
+      "expectEvents": ["SessionStarted", "ToolCallStart"]
+    },
+    {
+      "agent": "codex",
+      "file": "codex/not-logged-in.stderr.txt",
+      "format": "text",
+      "scenario": "not-logged-in",
+      "designSection": "4.3.4",
+      "description": "未登录错误（CODEX_HOME 指向空目录：stdout 无 JSONL，stderr 输出 Error: Not logged in...）",
+      "expectAuthError": true
+    }
+  ]
+}

@@ -11,7 +11,7 @@
 | # | 任务 | 目标（做什么） | 涉及模块 | 完成判据（怎么算做完） | 预估工时 | 实际工时 | 依赖 | 状态 |
 |---|------|----------------|----------|------------------------|----------|----------|------|------|
 | T1 | 工程初始化与依赖安装留痕 | 按 02-design §10 建骨架：Tauri 2（`src-tauri` 单 crate）+ React 19 + TypeScript + Vite；`tauri.conf.json`、`capabilities/default.json`（dialog 选目录、opener 仅 http/https）；依赖按 §1.2 / §1.3 安装，`Cargo.lock` 与 `package-lock.json` 入库；`src/lib/types.ts` 占位 | 工程骨架、`src-tauri/`、`src/`、`capabilities/` | `cargo build --manifest-path src-tauri/Cargo.toml` 退出码 0；`npm run build` 退出码 0；`npx tsc --noEmit` 退出码 0；`npm ls --depth=0` 与 `cargo tree --depth 1` 无缺失（依赖清单留痕，T44 回填到 dev-doc）；capabilities 中 opener scope 仅 `http://`、`https://`（NFR-1、NFR-3） | 0.5 天 | 0.3 天 | 无 | ☑ |
-| T2 | 质量门槛与测试框架配置 | 配置 fmt、clippy（`-D warnings`）、eslint + typescript-eslint、tsc、vitest + jsdom + @testing-library；覆盖率工具（`cargo-llvm-cov`、`@vitest/coverage-v8`）；npm scripts（lint、typecheck、test、coverage） | 工具链、`package.json`、`eslint.config.js`、`vite.config.ts` | `qc` 退出码 0；`npx vitest run` 在含一个示例测试时退出码 0；`npx vitest run --coverage` 生成报告；`cargo llvm-cov --manifest-path src-tauri/Cargo.toml` 生成报告（NFR-5） | 0.5 天 | 完成时回填 | T1 | ☐ |
+| T2 | 质量门槛与测试框架配置 | 配置 fmt、clippy（`-D warnings`）、eslint + typescript-eslint、tsc、vitest + jsdom + @testing-library；覆盖率工具（`cargo-llvm-cov`、`@vitest/coverage-v8`）；npm scripts（lint、typecheck、test、coverage） | 工具链、`package.json`、`eslint.config.js`、`vite.config.ts` | `qc` 退出码 0；`npx vitest run` 在含一个示例测试时退出码 0；`npx vitest run --coverage` 生成报告；`cargo llvm-cov --manifest-path src-tauri/Cargo.toml` 生成报告（NFR-5） | 0.5 天 | 0.6 天 | T1 | ☑ |
 | T3 | CI 矩阵（macOS + Windows） | `.github/workflows/ci.yml`：两平台跑 fmt、clippy、test、lint、typecheck、vitest、`tauri build` 冒烟（不签名）；checkout 公开 skill 仓库并设置 `SPECPILOT_SKILL_DIR`；分平台 `cfg` 测试都在矩阵执行 | `.github/workflows/ci.yml` | 工作流 YAML 可解析（`node -e "require('js-yaml').load(require('fs').readFileSync('.github/workflows/ci.yml','utf8'))"`）；`act -l` 列出两平台 job；推送后矩阵全绿（推送需用户授权，推送前标"待推送验证"）（AC-2.4、AC-8.13、NFR-1、NFR-5） | 0.5 天 | 完成时回填 | T2 | ☐ |
 | T4 | 错误模型与事件骨架 | `error.rs`：`AppError` + `ErrorCode` 全表（02-design 9.1 全部码，含校验码）；`events.rs`：事件名常量与 `emit` 封装（seq、run_id）；`src/lib/types.ts` 同步枚举 | `error.rs`、`events.rs`、`src/lib/types.ts` | `ct error::`（三类：SCREAMING_SNAKE 序列化；无 details 边界；未知码异常）；`ct events::`（事件名与 9.3 全表一致）；`npx tsc --noEmit`（NFR-7、NFR-8） | 0.25 天 | 完成时回填 | T1 | ☐ |
 | T5 | platform 基础工具：路径、换行、shell | `platform/paths.rs`（`normalize` 去 `\\?\`、还原 UNC、盘符大写；`same_path`；`resolve_in_root`）、`eol.rs`（读取归一、写回保留）、`shell.rs`（平台默认 shell） | `platform/paths.rs`、`eol.rs`、`shell.rs` | `ct platform::paths`（三类：规范化；`..` 与符号链接边界；越界 → `PATH_OUTSIDE_PROJECT`）；`#[cfg(windows)]` 用例：UNC、`\\?\` 前缀、盘符大小写等价；`ct platform::eol`（CRLF / LF / mixed 往返）；`ct platform::shell`（NFR-1、NFR-3） | 0.5 天 | 0.3 天 | T4 | ☑ |
@@ -23,7 +23,7 @@
 
 | # | 任务 | 目标（做什么） | 涉及模块 | 完成判据（怎么算做完） | 预估工时 | 实际工时 | 依赖 | 状态 |
 |---|------|----------------|----------|------------------------|----------|----------|------|------|
-| T9 | VA 验证与 CLI 事件夹具录制 | 用本机真实 `claude` / `codex` 录制夹具到 `src-tauri/tests/fixtures/{claude,codex}/*.jsonl`（新会话、多步回合、续聊、工具调用、取消、非零退出 / 未登录）；逐条证实或证伪 VA-1、VA-2、VA-3、VA-4、VA-5、VA-11；VA-15 产出 Windows 实机验证脚本 `scripts/va15-sandbox-check.ps1` 与记录模板交用户执行；结论回写 02-design 11.2，证伪项按设计兜底调整并登记 11.1 | `tests/fixtures/`、`scripts/` | 夹具入库且 `ct fixtures::jsonl_valid` 通过（每行可 `serde_json` 解析、含预期 `type` / `msg.type` 集合）；`ct fixtures::manifest`（夹具清单与 4.3.3 / 4.3.4 映射表逐行对应）；02-design 11.2 每个 VA 有"证实 / 证伪 / 待实机"结论（NFR-6） | 1 天 | 完成时回填 | T1 | ☐ |
+| T9 | VA 验证与 CLI 事件夹具录制 | 用本机真实 `claude` / `codex` 录制夹具到 `src-tauri/tests/fixtures/{claude,codex}/*.jsonl`（新会话、多步回合、续聊、工具调用、取消、非零退出 / 未登录）；逐条证实或证伪 VA-1、VA-2、VA-3、VA-4、VA-5、VA-11；VA-15 产出 Windows 实机验证脚本 `scripts/va15-sandbox-check.ps1` 与记录模板交用户执行；结论回写 02-design 11.2，证伪项按设计兜底调整并登记 11.1 | `tests/fixtures/`、`scripts/` | 夹具入库且 `ct fixtures::jsonl_valid` 通过（每行可 `serde_json` 解析、含预期 `type` / `msg.type` 集合）；`ct fixtures::manifest`（夹具清单与 4.3.3 / 4.3.4 映射表逐行对应）；02-design 11.2 每个 VA 有"证实 / 证伪 / 待实机"结论（NFR-6） | 1 天 | 0.8 天 | T1 | ☑ |
 
 ### M2 门禁（Rust 原生，对齐 specpilot.py）
 
@@ -204,10 +204,10 @@
 - **本轮勾选**：
   - **T8 SQLite 存储层**：`src/store/mod.rs` 已实现全部表、迁移、`quick_check` 损坏备份、启动恢复与并发写测试（`projects_crud_and_order`、`runs_gate_and_command_rows_roundtrip`、`corrupt_db_backed_up_and_reopened`、`concurrent_run_event_writers_do_not_busy` 等）。
   - **T44 README、开发文档与 lessons**：`README.md`（状态/功能/构建命令/更新签名/推送规则/Agent CLI 指引）、`docs/05-dev-doc.md`（§10–§11 增量架构、更新器与签名构建、界面细节、依赖清单、数据/日志目录）、`docs/lessons.md`（VA 结论与复盘）均已补齐，满足判据 grep 检查。
+  - **T2 质量门槛与测试框架配置**：`llvm-tools-preview` + `cargo-llvm-cov 0.9.4` 已安装并生成 Rust 覆盖率报告；`npx vitest run --coverage` 生成报告；npm scripts 与 qc 齐备。
+  - **T9 VA 验证与 CLI 事件夹具录制**：真实 Claude 2.1.358 / Codex 0.180.0 夹具 10 份 + `manifest.json` 入库，`tests/fixtures.rs` 3 项通过；02-design §11.3 回写结论；VA-15 脚本 `scripts/va15-sandbox-check.ps1` 与模板 `docs/va15-windows-sandbox-check.md` 交用户实机执行。
 - **仍未勾选（待后续或检查点 2 处置）**：
-  - **T2**：`@vitest/coverage-v8` 已配置、npm scripts 齐备，但缺少 `cargo-llvm-cov` 运行报告（工具未安装）。
-  - **T3**：`.github/workflows/ci.yml` 已就绪且 YAML 可解析，但尚未推送，等待双平台矩阵实跑全绿。
+  - **T3**：`.github/workflows/ci.yml` 已就绪并已推送，等待双平台矩阵实跑全绿（曾因缺 dist 占位与 Rust 1.101 `needless_range_loop` 失败，均已修复待重跑）。
   - **T4 / T7 / T12 / T15**：对应功能已实现（错误模型、脱敏、报告解析、Agent 进程管理），但原任务要求的独立文件/测试拆分（`events.rs`、`logging.rs`、`blocked_roundtrip`、`platform/proc.rs` 等）未按原样拆分，待后续补齐或验收时确认。
-  - **T9**：真实 CLI 事件夹具录制未做（当前以上游单测与假 CLI 脚本覆盖）。
-  - **T43**：打包与 perf-smoke 已有实测（1 万文件树/流式延迟通过），冷启动耗时需桌面会话实测后补齐。
-  - **T45**：覆盖率未测量；CI 两平台矩阵待首次推送后确认。
+  - **T43**：macOS 打包与 perf-smoke 三项均达标（冷启动 985ms / 文件树 32ms / 流式 PASS）；Windows 实机打包与数值由实机回填。
+  - **T45**：覆盖率已测（核心模块 ≥70%）；CI 两平台矩阵待首次推送后确认。

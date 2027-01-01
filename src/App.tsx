@@ -43,6 +43,14 @@ export default function App() {
     applyThemePreset(settings?.appearance.themePreset ?? "default");
   }, [settings]);
 
+  // 冷启动打点：首帧渲染完成后通知后端记录耗时（TC-84 / perf-smoke）
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      void call("report_ready").catch(() => undefined);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
   // 更新状态订阅 + 更新重启前的「保存并重启」握手（保存全部未保存标签后回执）
   useEffect(() => {
     const unsubscribe = subscribeUpdateEvents();

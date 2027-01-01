@@ -69,8 +69,8 @@
 
 ### 工程与质量
 
-- Rust 单元测试 148 例、前端 vitest 49 例；fmt、clippy、tsc、eslint、check-i18n、生产构建与签名构建全绿
-- 性能冒烟：`node scripts/perf-smoke.mjs`（1 万文件树 ≤2s、流式延迟 ≤300ms；冷启动待桌面会话实测）
+- Rust 测试 151 例（148 单元 + 3 夹具集成）、前端 vitest 49 例；fmt、clippy、tsc、eslint、check-i18n、生产构建与签名构建全绿；核心模块行覆盖率均 ≥70%（详见 docs/06-test-report.md）
+- 性能冒烟：`node scripts/perf-smoke.mjs`（1 万文件树 ≤2s、流式延迟 ≤300ms、冷启动到首帧可交互 ≤3s，macOS 实测 985ms）
 - 提交前门禁 `.githooks/pre-commit`（Rust 改动跑 fmt，前端/脚本改动跑 tsc）
 - 发布链路：`.github/workflows/release.yml`（tag `v*` 触发双平台签名构建、生成 `latest.json`、发布 GitHub/Gitee Release）
 
