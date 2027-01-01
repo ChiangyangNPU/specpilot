@@ -259,6 +259,8 @@
 | BUG-18 | 真实 Claude CLI（2.1.358）无法启动对话：退出报 `--print, --output-format=stream-json requires --verbose` | `agent/spawn.rs::claude_args` 未传 `--verbose` | 增加 `--verbose` 参数 | `agent::spawn` 参数单测；真实夹具录制成功（claude/*.jsonl） |
 | BUG-19 | 真实 Codex CLI（0.180.0）续聊失败：`exec resume` 报 `unexpected argument '--sandbox'` | `codex_args` 在 resume 路径仍追加 `-C` 与 `--sandbox`，该子命令不支持 | resume 路径不传 `-C`，沙箱改用 `-c sandbox_mode="workspace-write"` | `agent::spawn::codex_new_and_resume_args`；真实 `codex/resume.jsonl` 录制成功 |
 | BUG-20 | Claude 未登录场景被解析为 `Completed` 而非 `Error{AGENT_NOT_LOGGED_IN}`；Codex `turn.started/turn.completed` 被记为 Unknown | 真实 CLI 未登录时 `subtype=success` 但 `is_error=true` + `result="Not logged in…"`；turn 标记未列入忽略 | `claude.rs` success 分支前判定 `is_error`/鉴权文本；`codex.rs` 忽略 turn 标记 | 单测回归 + `tests/fixtures.rs::parse_all_fixtures` 真实夹具 |
+| BUG-21 | Windows CI `Rust clippy` 失败：`FIXED_CANDIDATES_UNIX` never used（dead_code） | 该常量只在 `#[cfg(not(windows))]` 分支使用 | 常量加 `#[cfg(not(windows))]` | Windows CI 实跑（`run 53134023682` 全绿） |
+| BUG-22 | Windows CI `Rust 单测` 3 项失败：`same_path` 未折叠 `..`；gitx 两个测试期望 LF 但 Windows runner `core.autocrlf=true` 输出 CRLF | `same_path` Windows 分支只做分隔符/盘符规范化；测试仓库未禁用 autocrlf | `same_path` 先 `normalize_lexical` 再 Windows 规范化并忽略大小写；gitx 测试仓库 `core.autocrlf=false` | Windows CI 实跑 + macOS 本地测试通过 |
 
 ### 11.2 功能/交互增量（人工验收项，检查点 2 走查）
 
@@ -281,14 +283,14 @@
 | 静态检查 | `npx tsc --noEmit` 0；`npx eslint .` 0；`node scripts/check-i18n.mjs --fixture` 0 |
 | 构建 | `npm run build` 0；`npm run dist:tauri:mac:signed` 0（版本 0.0.1：app 21.83 MiB、dmg 7.59 MiB、`SpecPilot.app.tar.gz` 7.80 MiB + `.sig`） |
 | 签名/元数据 | 公钥与 `~/.tauri/specpilot-updater.key.pub` 一致；`scripts/make-tauri-latest.mjs` 生成 `latest.json` 验证通过；`extract-release-notes.mjs --strict` 在 `[Unreleased]` 未转正前按预期失败（发版前转正） |
-| 发布链路 | `.github/workflows/release.yml` YAML 解析通过；未推送、未打 tag、未发布（按用户要求不发布版本） |
+| GitHub Actions CI | `run 53134023682`（commit `1782378` 之后）：**macOS-latest ✓ + Windows-latest ✓ 全绿**（lint/typecheck/vitest、i18n、Rust fmt/clippy/test、前端构建） |
+| 发布链路 | `.github/workflows/release.yml` YAML 解析通过；未打 tag、未发布（按用户要求不发布版本） |
 
 ### 11.4 仍未验证 / 已补验证
 
-- 已补：冷启动实测（TC-84：985ms PASS）、代码覆盖率（TC-87 核心模块 ≥70%）、真实 CLI 夹具录制与解析（T9，含 3 个真实 CLI 缺陷修复）
+- 已补：冷启动实测（TC-84：985ms PASS）、代码覆盖率（TC-87 核心模块 ≥70%）、真实 CLI 夹具录制与解析（T9，含 3 个真实 CLI 缺陷修复）、双平台 CI 矩阵全绿（T3/T45）
 - 仍需检查点 2 人工处置：
   - GUI 人工走查旧 BLOCKED + 本节新增交互项（需用户实机走查）
   - 真实 Claude / Codex CLI 应用内端到端（含取消看门狗回归 TC-12/95；录制夹具时已验证 CLI 参数与解析）
   - Windows 实机（TC-08/91、VA-15 脚本 `scripts/va15-sandbox-check.ps1`、签名构建）
-  - GitHub Actions 双平台矩阵全绿（T3/T45）
   - 发布链路未实际运行（无 tag/Release）；更新端点在新版本发布前 404，属预期
