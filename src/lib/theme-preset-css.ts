@@ -40,7 +40,12 @@ const PAPER_ACCENT = {
   --accent-fill: linear-gradient(180deg, #ffffff 0%, #e4e4e4 100%);
   --accent-fill-hover: linear-gradient(180deg, #ffffff 0%, #d8d8d8 100%);
   --accent-border: #bdbdbd;
-  --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 3px 10px rgba(0, 0, 0, 0.1);`,
+  --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 3px 10px rgba(0, 0, 0, 0.1);
+  --accent-fill-solid: linear-gradient(180deg, #2f2f2f 0%, #141414 100%);
+  --accent-fill-solid-hover: linear-gradient(180deg, #1f1f1f 0%, #0a0a0a 100%);
+  --accent-fg-solid: #ffffff;
+  --accent-border-solid: #0d0d0d;
+  --accent-shadow-solid: 0 1px 2px rgba(0, 0, 0, 0.2), 0 4px 12px rgba(0, 0, 0, 0.15);`,
   dark: `
   --accent: #ffffff;
   --accent-hover: #e4e4e4;
@@ -49,7 +54,12 @@ const PAPER_ACCENT = {
   --accent-fill: linear-gradient(180deg, #ffffff 0%, #d9d9d9 100%);
   --accent-fill-hover: linear-gradient(180deg, #ffffff 0%, #ebebeb 100%);
   --accent-border: rgba(255, 255, 255, 0.28);
-  --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 6px 16px rgba(0, 0, 0, 0.35);`,
+  --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 6px 16px rgba(0, 0, 0, 0.35);
+  --accent-fill-solid: linear-gradient(180deg, #ffffff 0%, #d9d9d9 100%);
+  --accent-fill-solid-hover: linear-gradient(180deg, #ffffff 0%, #ebebeb 100%);
+  --accent-fg-solid: #111111;
+  --accent-border-solid: rgba(255, 255, 255, 0.28);
+  --accent-shadow-solid: 0 1px 2px rgba(0, 0, 0, 0.5), 0 6px 16px rgba(0, 0, 0, 0.35);`,
 } as const;
 
 export const SEPIA_CSS = presetCss(
@@ -74,6 +84,11 @@ export const SEPIA_CSS = presetCss(
     "--accent-fill-hover": "#9a6c22",
     "--accent-border": "#b07d2b",
     "--accent-shadow": "0 1px 2px rgba(176, 125, 43, 0.35)",
+    "--accent-fill-solid": "#b07d2b",
+    "--accent-fill-solid-hover": "#9a6c22",
+    "--accent-fg-solid": "#fffdf7",
+    "--accent-border-solid": "#b07d2b",
+    "--accent-shadow-solid": "0 1px 2px rgba(176, 125, 43, 0.35)",
     "--ok": "#4c7a3a",
     "--ok-soft": "#e4efd8",
     "--warn": "#a06a15",
@@ -101,6 +116,11 @@ export const SEPIA_CSS = presetCss(
     "--accent-fill-hover": "#e2b363",
     "--accent-border": "#d4a24e",
     "--accent-shadow": "0 1px 2px rgba(212, 162, 78, 0.3)",
+    "--accent-fill-solid": "#d4a24e",
+    "--accent-fill-solid-hover": "#e2b363",
+    "--accent-fg-solid": "#1f1a12",
+    "--accent-border-solid": "#d4a24e",
+    "--accent-shadow-solid": "0 1px 2px rgba(212, 162, 78, 0.3)",
     "--ok": "#7fb069",
     "--ok-soft": "rgba(127, 176, 105, 0.16)",
     "--warn": "#d4a24e",
@@ -132,6 +152,11 @@ export const GREEN_CSS = presetCss(
     "--accent-fill-hover": "#256b29",
     "--accent-border": "#2e7d32",
     "--accent-shadow": "0 1px 2px rgba(46, 125, 50, 0.35)",
+    "--accent-fill-solid": "#2e7d32",
+    "--accent-fill-solid-hover": "#256b29",
+    "--accent-fg-solid": "#ffffff",
+    "--accent-border-solid": "#2e7d32",
+    "--accent-shadow-solid": "0 1px 2px rgba(46, 125, 50, 0.35)",
     "--ok": "#1a7f37",
     "--ok-soft": "#bfe3c8",
     "--warn": "#9a6700",
@@ -159,6 +184,11 @@ export const GREEN_CSS = presetCss(
     "--accent-fill-hover": "#85cf93",
     "--accent-border": "#6fbf7f",
     "--accent-shadow": "0 1px 2px rgba(111, 191, 127, 0.3)",
+    "--accent-fill-solid": "#6fbf7f",
+    "--accent-fill-solid-hover": "#85cf93",
+    "--accent-fg-solid": "#102014",
+    "--accent-border-solid": "#6fbf7f",
+    "--accent-shadow-solid": "0 1px 2px rgba(111, 191, 127, 0.3)",
     "--ok": "#6fbf7f",
     "--ok-soft": "rgba(111, 191, 127, 0.16)",
     "--warn": "#d4a72c",

@@ -20,7 +20,8 @@
   --border-strong: #d0d6dd;
 
   /* 强调色取自应用图标（黑底纸飞机）：墨色用于链接 / 选中 / 聚焦 / 圆点，
-     纸白 + 灰渐变 + 阴影（图标 fold 渐变 #b9b9b9 → #e3e3e3 → #f9f9f9）用于主按钮与用户气泡 */
+     纸白 + 灰渐变 + 阴影（图标 fold 渐变 #b9b9b9 → #e3e3e3 → #f9f9f9）用于用户气泡；
+     主按钮用实心填充：浅色主题取图标的黑色方块（墨色 + 白字），深色主题取纸飞机本身（纸白） */
   --accent: #1f1f1f;
   --accent-hover: #000000;
   --accent-soft: #e6e6e6;
@@ -29,6 +30,11 @@
   --accent-fill-hover: linear-gradient(180deg, #ffffff 0%, #d8d8d8 100%);
   --accent-border: #bdbdbd;
   --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 3px 10px rgba(0, 0, 0, 0.1);
+  --accent-fill-solid: linear-gradient(180deg, #2f2f2f 0%, #141414 100%);
+  --accent-fill-solid-hover: linear-gradient(180deg, #1f1f1f 0%, #0a0a0a 100%);
+  --accent-fg-solid: #ffffff;
+  --accent-border-solid: #0d0d0d;
+  --accent-shadow-solid: 0 1px 2px rgba(0, 0, 0, 0.2), 0 4px 12px rgba(0, 0, 0, 0.15);
 
   --ok: #1a7f37;
   --ok-soft: #e7f5ec;
@@ -73,6 +79,12 @@
   --accent-fill-hover: linear-gradient(180deg, #ffffff 0%, #ebebeb 100%);
   --accent-border: rgba(255, 255, 255, 0.28);
   --accent-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 6px 16px rgba(0, 0, 0, 0.35);
+  /* 深色主题：主按钮与气泡同为纸白 */
+  --accent-fill-solid: linear-gradient(180deg, #ffffff 0%, #d9d9d9 100%);
+  --accent-fill-solid-hover: linear-gradient(180deg, #ffffff 0%, #ebebeb 100%);
+  --accent-fg-solid: #111111;
+  --accent-border-solid: rgba(255, 255, 255, 0.28);
+  --accent-shadow-solid: 0 1px 2px rgba(0, 0, 0, 0.5), 0 6px 16px rgba(0, 0, 0, 0.35);
 
   --ok: #4ac26b;
   --ok-soft: rgba(46, 160, 67, 0.16);
@@ -153,16 +165,16 @@ button {
 .btn:active:not(:disabled) {
   transform: translateY(0.5px);
 }
-/* 主按钮：纸白 + 灰渐变 + 阴影，按下时阴影收浅 */
+/* 主按钮：实心填充（浅色墨色 / 深色纸白），按下时阴影收浅 */
 .btn.primary {
-  background: var(--accent-fill);
-  border-color: var(--accent-border);
-  color: var(--accent-fg);
-  box-shadow: var(--accent-shadow);
+  background: var(--accent-fill-solid);
+  border-color: var(--accent-border-solid);
+  color: var(--accent-fg-solid);
+  box-shadow: var(--accent-shadow-solid);
 }
 .btn.primary:hover:not(:disabled) {
-  background: var(--accent-fill-hover);
-  border-color: var(--accent-border);
+  background: var(--accent-fill-solid-hover);
+  border-color: var(--accent-border-solid);
 }
 .btn.primary:active:not(:disabled) {
   box-shadow: var(--shadow-sm);
