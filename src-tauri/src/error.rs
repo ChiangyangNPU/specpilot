@@ -1,9 +1,15 @@
 //! 统一错误模型：`AppError { code, message, details }`。
 //! `code` 序列化为 SCREAMING_SNAKE 字符串，前端按码查 i18n 文案（后端不含 UI 文案）。
+//!
+//! @author chiangyang
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// 错误码：按场景分组（Agent / 资源 / 运行状态 / Skill / 流水线定义 / 文件 / Git / 终端 / 生命周期 / 存储）。
+/// 序列化为 SCREAMING_SNAKE 字符串（如 `PATH_OUTSIDE_PROJECT`），反序列化亦按此形式还原。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -67,16 +73,26 @@ pub enum ErrorCode {
     InternalError,
 }
 
+/// 统一错误：`code` 供前端分流，`message` 为技术描述（Display 只输出 message），
+/// `details` 为可选的结构化补充。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize, Error)]
 #[error("{message}")]
 pub struct AppError {
+    /// 错误码，序列化为 SCREAMING_SNAKE 字符串。
     pub code: ErrorCode,
+    /// 人类可读的错误描述；`thiserror` 派生的 Display 实现只输出此字段。
     pub message: String,
+    /// 结构化补充信息（如校验失败的字段名）；为 `None` 时序列化结果不含该字段。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
 }
 
 impl AppError {
+    /// 构造不含 `details` 的错误。
+    ///
+    /// @author chiangyang
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -85,15 +101,24 @@ impl AppError {
         }
     }
 
+    /// 链式附加结构化 `details`（如校验失败的字段名），返回自身。
+    ///
+    /// @author chiangyang
     pub fn with_details(mut self, details: serde_json::Value) -> Self {
         self.details = Some(details);
         self
     }
 }
 
+/// 命令与内部函数的统一返回类型：`Err` 携带 `AppError`。
+///
+/// @author chiangyang
 pub type AppResult<T> = Result<T, AppError>;
 
 impl From<std::io::Error> for AppError {
+    /// `io::Error` 统一收敛为 `ErrorCode::IoError`（message 取其 Display 输出），便于在命令里用 `?` 直接传播。
+    ///
+    /// @author chiangyang
     fn from(err: std::io::Error) -> Self {
         AppError::new(ErrorCode::IoError, err.to_string())
     }

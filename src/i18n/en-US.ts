@@ -1,4 +1,8 @@
-// en-US 预留：当前与 zh-CN 键集合保持一致（NFR-7）。
+/**
+ * en-US 预留：当前与 zh-CN 键集合保持一致（NFR-7）。
+ *
+ * @author chiangyang
+ */
 import type { MessageKey } from "./zh-CN";
 
 export const enUS: Record<MessageKey, string> = {

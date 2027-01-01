@@ -1,5 +1,7 @@
 //! Claude Code（`claude -p --output-format stream-json --include-partial-messages`）
 //! 事件行 → `AgentEvent` 逐字段映射（02-design 4.3.3）。
+//!
+//! @author chiangyang
 
 use serde_json::Value;
 
@@ -7,17 +9,26 @@ use super::event::*;
 use super::login::is_auth_error;
 
 /// 解析状态：`--include-partial-messages` 开启后，已由 delta 发射过的文本块不再重复发射。
+///
+/// @author chiangyang
 #[derive(Debug, Default)]
 pub struct ClaudeParseState {
+    /// 当前回合是否已由 `stream_event` 的 `text_delta` 发射过文本；收到 `result` 时复位。
     saw_delta: bool,
 }
 
 impl ClaudeParseState {
+    /// 创建初始状态（`saw_delta = false`）。
+    ///
+    /// @author chiangyang
     pub fn new() -> Self {
         Self::default()
     }
 }
 
+/// Claude 工具名 → `ToolKind`：Read 为读文件，Edit / Write 系列为写文件，Bash / PowerShell 为命令，其余归其他。
+///
+/// @author chiangyang
 fn map_tool(name: &str) -> ToolKind {
     match name {
         "Read" => ToolKind::ReadFile,
@@ -27,10 +38,16 @@ fn map_tool(name: &str) -> ToolKind {
     }
 }
 
+/// 是否为会产生文件变更的工具（Edit / Write / MultiEdit / NotebookEdit），决定是否发射 `FileChange`。
+///
+/// @author chiangyang
 fn is_file_tool(name: &str) -> bool {
     matches!(name, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
 }
 
+/// 从工具输出里的 `Exit code N` 文本提取退出码；找不到或其后非数字时返回 `None`。
+///
+/// @author chiangyang
 fn exit_code_from_text(text: &str) -> Option<i32> {
     let idx = text.find("Exit code ")?;
     let rest = &text[idx + "Exit code ".len()..];
@@ -38,6 +55,9 @@ fn exit_code_from_text(text: &str) -> Option<i32> {
     digits.parse().ok()
 }
 
+/// 取 `tool_result` 块的文本内容：`content` 为字符串直接返回，为数组则用换行拼接各子块的 `text`。
+///
+/// @author chiangyang
 fn tool_result_text(block: &Value) -> Option<String> {
     let content = block.get("content")?;
     if let Some(s) = content.as_str() {
@@ -57,6 +77,10 @@ fn tool_result_text(block: &Value) -> Option<String> {
     None
 }
 
+/// 处理 `assistant` 消息：`text` 块在尚未收到 delta 时发射一次 `TextDelta`（去重）；
+/// `tool_use` 块发射 `ToolCallStart`，文件工具额外在其之前发射 `FileChange`。事件追加到 `out`。
+///
+/// @author chiangyang
 fn handle_assistant(msg: &Value, state: &mut ClaudeParseState, out: &mut Vec<AgentEvent>) {
     let Some(content) = msg.pointer("/message/content").and_then(|c| c.as_array()) else {
         return;
@@ -66,6 +90,7 @@ fn handle_assistant(msg: &Value, state: &mut ClaudeParseState, out: &mut Vec<Age
         match btype {
             "text" => {
                 if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+                    // 整块 text 与 stream_event 的 delta 是同一内容的两种形态：已发过 delta 就跳过，避免重复
                     if !state.saw_delta {
                         out.push(AgentEvent::TextDelta {
                             text: redact_text(text),
@@ -111,6 +136,7 @@ fn handle_assistant(msg: &Value, state: &mut ClaudeParseState, out: &mut Vec<Age
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
+                    // Write 不带 old_string 即整文件新建 → Add；带 old_string 的 Write 与 Edit 都算 Update
                     let op = if name == "Write" && input.get("old_string").is_none() {
                         FileOp::Add
                     } else {
@@ -142,6 +168,10 @@ fn handle_assistant(msg: &Value, state: &mut ClaudeParseState, out: &mut Vec<Age
     }
 }
 
+/// 处理 `user` 消息中的 `tool_result` 块：发射 `ToolCallEnd`（`is_error` 决定 `ok`，输出脱敏截断，
+/// 并尽量从输出文本解析退出码）。其余块忽略，事件追加到 `out`。
+///
+/// @author chiangyang
 fn handle_user(msg: &Value, out: &mut Vec<AgentEvent>) {
     let Some(content) = msg.pointer("/message/content").and_then(|c| c.as_array()) else {
         return;
@@ -174,11 +204,16 @@ fn handle_user(msg: &Value, out: &mut Vec<AgentEvent>) {
     }
 }
 
+/// `crate::redact::redact` 的薄包装，供解析器内统一调用。
+///
+/// @author chiangyang
 fn redact_text(s: &str) -> String {
     crate::redact::redact(s)
 }
 
 /// 解析一行 JSONL；无法识别 / 解析失败降级为 `Unknown`（原文截断）。
+///
+/// @author chiangyang
 pub fn parse_line(line: &str, state: &mut ClaudeParseState) -> Vec<AgentEvent> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -293,18 +328,31 @@ pub fn parse_line(line: &str, state: &mut ClaudeParseState) -> Vec<AgentEvent> {
     }
 }
 
+/// 恒返回 `true` 的占位函数：`parse_line` 的兜底分支调用后丢弃结果，保留以维持现有分支结构。
+///
+/// @author chiangyang
 fn is_error_unused() -> bool {
     true
 }
 
 /// 回合结束时的退出码映射（4.3.5 优先级表）：
 /// 返回 `None` 表示不再追加终止事件；`Some(event)` 表示追加。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitOutcome {
+    /// 不追加终止事件（用户已停止 / 已发射过错误 / 正常完成）。
     None,
+    /// 追加一条终止性错误：`code` 为 `TIMEOUT` / `AGENT_NOT_FOUND` / `AGENT_NOT_LOGGED_IN` /
+    /// `AGENT_FAILED` 之一，`fatal` 表示是否终止回合。
     Error { code: &'static str, fatal: bool },
 }
 
+/// 按 4.3.5 优先级表把回合收口信息映射为 `ExitOutcome`。
+/// `exit_code` 为进程退出码，其余 bool 参数是进程生命周期里累积的标记（stopped / had_error /
+/// had_completed / timed_out / not_found），`stderr` 仅用于在非零退出时兜底识别鉴权错误。
+///
+/// @author chiangyang
 pub fn map_exit(
     exit_code: i32,
     stopped: bool,

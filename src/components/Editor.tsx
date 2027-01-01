@@ -1,3 +1,8 @@
+/**
+ * 代码编辑器组件：基于 CodeMirror 6 封装，按语言加载高亮，受控同步外部内容并支持 Mod+S 保存。
+ *
+ * @author chiangyang
+ */
 import { useEffect, useRef } from "react";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from "@codemirror/view";
@@ -14,6 +19,14 @@ import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { yaml } from "@codemirror/legacy-modes/mode/yaml";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 
+/**
+ * 按语言名返回对应的 CodeMirror 语言扩展；未识别的语言返回空扩展（不高亮）。
+ *
+ * @param language 语言名（如 typescript、rust、markdown、toml）
+ * @returns CodeMirror 语言扩展
+ *
+ * @author chiangyang
+ */
 function languageExtension(language: string) {
   switch (language) {
     case "typescript":
@@ -47,19 +60,31 @@ function languageExtension(language: string) {
   }
 }
 
+/**
+ * `Editor` 组件属性。
+ *
+ * @author chiangyang
+ */
 interface Props {
   content: string;
   language: string;
   readOnly: boolean;
   fontSize: number;
+  /** 文档变化时回调，参数为全文。 */
   onChange: (content: string) => void;
+  /** 用户按下 Mod+S 时回调。 */
   onSave: () => void;
 }
 
-/** CodeMirror 6 编辑器（受控：外部内容变化时重建 state）。 */
+/**
+ * CodeMirror 6 编辑器（受控：外部内容变化时重建 state）。
+ *
+ * @author chiangyang
+ */
 export default function Editor({ content, language, readOnly, fontSize, onChange, onSave }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // 回调经 ref 转发：每次渲染刷新 ref，使 EditorView 监听器总是调用最新回调而无需重建实例
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   onChangeRef.current = onChange;
@@ -76,6 +101,7 @@ export default function Editor({ content, language, readOnly, fontSize, onChange
         history(),
         keymap.of([
           {
+            // 拦截 Mod+S：阻止默认行为并调用 onSave（run 返回 true 表示已处理）
             key: "Mod-s",
             preventDefault: true,
             run: () => {
@@ -114,6 +140,7 @@ export default function Editor({ content, language, readOnly, fontSize, onChange
   // 外部内容与编辑器不一致时重建（如切换 Tab 后组件未卸载的兜底）
   useEffect(() => {
     const view = viewRef.current;
+    // 用整篇替换的 dispatch 而非重建实例，避免销毁重建带来的闪烁
     if (view && view.state.doc.toString() !== content) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: content },

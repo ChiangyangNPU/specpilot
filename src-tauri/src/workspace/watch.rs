@@ -1,4 +1,6 @@
 //! 文件监听：notify 递归监听 + 200ms 合并，回调相对路径列表。
+//!
+//! @author chiangyang
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -7,11 +9,16 @@ use std::time::Duration;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 /// 持有 watcher 句柄；drop 时停止监听。
+///
+/// @author chiangyang
 pub struct WorkspaceWatcher {
+    /// 持有系统 watcher 以维持监听，drop 即停止。
     _watcher: RecommendedWatcher,
 }
 
 /// 启动对 `root` 的递归监听；变更在 ~200ms 静默后合并回调（去重、相对 root 的 `/` 路径）。
+///
+/// @author chiangyang
 pub fn spawn_watcher<F>(root: &Path, on_changes: F) -> Result<WorkspaceWatcher, String>
 where
     F: Fn(Vec<String>) + Send + 'static,
@@ -31,6 +38,7 @@ where
         let mut pending: Vec<String> = Vec::new();
         let mut last_event = std::time::Instant::now();
         loop {
+            // 去抖：只在 200ms 静默窗口结束（或达到批量上限）时回调一批变更
             let timeout = if pending.is_empty() {
                 Duration::from_millis(200)
             } else {
@@ -53,6 +61,7 @@ where
                         }
                     }
                     last_event = std::time::Instant::now();
+                    // 事件持续涌入时达到批量上限立即冲刷，避免 pending 无界增长
                     if pending.len() >= 64 {
                         on_changes(std::mem::take(&mut pending));
                     }
@@ -63,6 +72,7 @@ where
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
+                    // watcher 被 drop 导致发送端断开：冲刷剩余变更后退出线程
                     if !pending.is_empty() {
                         on_changes(pending);
                     }

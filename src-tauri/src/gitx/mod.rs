@@ -1,5 +1,7 @@
 //! Git 封装：统一 shell out 到 `git` CLI（不引入 libgit2）。
 //! 注意：`git diff` 与 `git restore` 一律相对 HEAD（`git diff HEAD --` / `--source=HEAD`，评审 P1-12）。
+//!
+//! @author chiangyang
 
 use std::path::Path;
 use std::process::Command;
@@ -10,15 +12,22 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::platform::env::{build_base_env, current_env};
 use crate::platform::proc::without_console;
 
+/// 单条文件变更记录。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitChange {
     pub path: String,
     pub status: GitChangeStatus,
     pub staged: bool,
+    /// 重命名/复制条目的原路径（仅 `Renamed` 时可能为 `Some`）。
     pub old_path: Option<String>,
 }
 
+/// 文件变更类型。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GitChangeStatus {
@@ -29,23 +38,34 @@ pub enum GitChangeStatus {
     Renamed,
 }
 
+/// 仓库整体状态。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatus {
     pub is_repo: bool,
     pub branch: Option<String>,
     pub changes: Vec<GitChange>,
+    /// 处于合并冲突状态的路径列表。
     pub conflicted: Vec<String>,
 }
 
+/// fast-forward 合并结果：合并成功或存在冲突。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitMergeResult {
     pub result: GitMergeResultKind,
+    /// 合并成功后的 HEAD 短哈希（冲突时为空）。
     pub short_hash: Option<String>,
     pub conflicted_files: Vec<String>,
 }
 
+/// fast-forward 合并的结果类型。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GitMergeResultKind {
@@ -53,6 +73,9 @@ pub enum GitMergeResultKind {
     Conflict,
 }
 
+/// 构造统一受控的 git 命令：固定工作目录、清洗环境变量、禁用交互式终端提示。
+///
+/// @author chiangyang
 fn git_cmd(root: &Path, args: &[&str]) -> Command {
     let mut cmd = without_console(Command::new("git"));
     cmd.current_dir(root).args(args);
@@ -64,20 +87,32 @@ fn git_cmd(root: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// 执行 git 子命令并捕获输出；仅启动失败返回错误，非零退出码由调用方检查。
+///
+/// @author chiangyang
 fn run_git(root: &Path, args: &[&str]) -> AppResult<std::process::Output> {
     git_cmd(root, args)
         .output()
         .map_err(|e| AppError::new(ErrorCode::GitFailed, format!("git spawn failed: {e}")))
 }
 
+/// 将命令 stdout 按 UTF-8 有损解码为字符串。
+///
+/// @author chiangyang
 fn stdout_text(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
+/// 将命令 stderr 按 UTF-8 有损解码为字符串。
+///
+/// @author chiangyang
 fn stderr_text(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).to_string()
 }
 
+/// 判断目录是否位于 Git 工作树内。
+///
+/// @author chiangyang
 pub fn is_repo(root: &Path) -> bool {
     match run_git(root, &["rev-parse", "--is-inside-work-tree"]) {
         Ok(out) => out.status.success() && stdout_text(&out).trim() == "true",
@@ -85,6 +120,9 @@ pub fn is_repo(root: &Path) -> bool {
     }
 }
 
+/// 校验目录为 Git 仓库，否则返回 `GIT_NOT_REPO`。
+///
+/// @author chiangyang
 fn require_repo(root: &Path) -> AppResult<()> {
     if is_repo(root) {
         Ok(())
@@ -96,6 +134,9 @@ fn require_repo(root: &Path) -> AppResult<()> {
     }
 }
 
+/// 获取当前分支名；detached HEAD 时返回 `HEAD`，失败返回 `None`。
+///
+/// @author chiangyang
 pub fn current_branch(root: &Path) -> Option<String> {
     let out = run_git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).ok()?;
     if out.status.success() {
@@ -105,6 +146,9 @@ pub fn current_branch(root: &Path) -> Option<String> {
     }
 }
 
+/// 将 porcelain 状态的两列字符（X=暂存区、Y=工作区）映射为变更类型与是否已暂存。
+///
+/// @author chiangyang
 fn map_xy(x: char, y: char) -> (GitChangeStatus, bool) {
     let status = match (x, y) {
         ('?', '?') => GitChangeStatus::Untracked,
@@ -113,11 +157,14 @@ fn map_xy(x: char, y: char) -> (GitChangeStatus, bool) {
         ('R', _) | (_, 'R') => GitChangeStatus::Renamed,
         _ => GitChangeStatus::Modified,
     };
+    // X 列非空格且非未跟踪 `?` 表示变更已进入暂存区
     let staged = x != ' ' && x != '?';
     (status, staged)
 }
 
 /// 解析 `git status --porcelain=v1 -z` 输出。
+///
+/// @author chiangyang
 pub fn parse_status_z(raw: &str) -> (Vec<GitChange>, Vec<String>) {
     let mut changes = Vec::new();
     let mut conflicted = Vec::new();
@@ -131,6 +178,7 @@ pub fn parse_status_z(raw: &str) -> (Vec<GitChange>, Vec<String>) {
         let y = chars.next().unwrap_or(' ');
         let path = entry[3.min(entry.len())..].to_string();
         let mut old_path = None;
+        // 重命名/复制条目后紧跟以 NUL 分隔的原路径
         if x == 'R' || y == 'R' {
             old_path = parts.next().map(|s| s.to_string());
         }
@@ -148,10 +196,16 @@ pub fn parse_status_z(raw: &str) -> (Vec<GitChange>, Vec<String>) {
     (changes, conflicted)
 }
 
+/// 判断 porcelain 状态是否表示合并冲突（UD/DU/UU/AA/DD）。
+///
+/// @author chiangyang
 fn is_conflict(x: char, y: char) -> bool {
     matches!((x, y), ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D'))
 }
 
+/// 获取仓库状态；非仓库返回 `is_repo = false` 的空结果。
+///
+/// @author chiangyang
 pub fn status(root: &Path) -> AppResult<GitStatus> {
     if !is_repo(root) {
         return Ok(GitStatus {
@@ -174,6 +228,9 @@ pub fn status(root: &Path) -> AppResult<GitStatus> {
     })
 }
 
+/// 判断路径是否已被 Git 跟踪。
+///
+/// @author chiangyang
 fn is_tracked(root: &Path, path: &str) -> bool {
     run_git(root, &["ls-files", "--error-unmatch", "--", path])
         .map(|o| o.status.success())
@@ -181,6 +238,8 @@ fn is_tracked(root: &Path, path: &str) -> bool {
 }
 
 /// 与 HEAD 比较的统一 diff；未跟踪文件返回全文作为新增。
+///
+/// @author chiangyang
 pub fn diff(root: &Path, path: &str) -> AppResult<(String, bool)> {
     require_repo(root)?;
     let untracked = !is_tracked(root, path);
@@ -198,6 +257,8 @@ pub fn diff(root: &Path, path: &str) -> AppResult<(String, bool)> {
 }
 
 /// 暂存全部并提交；无改动返回 `GIT_NOTHING_TO_COMMIT`。
+///
+/// @author chiangyang
 pub fn commit(root: &Path, message: &str) -> AppResult<String> {
     require_repo(root)?;
     let add = run_git(root, &["add", "-A"])?;
@@ -220,6 +281,8 @@ pub fn commit(root: &Path, message: &str) -> AppResult<String> {
 }
 
 /// 放弃更改：已跟踪文件用 `git restore --source=HEAD --staged --worktree`；未跟踪文件删除。
+///
+/// @author chiangyang
 pub fn discard(root: &Path, path: &str) -> AppResult<()> {
     require_repo(root)?;
     if is_tracked(root, path) {
@@ -246,6 +309,9 @@ pub fn discard(root: &Path, path: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// 在 `root` 初始化 Git 仓库。
+///
+/// @author chiangyang
 pub fn init(root: &Path) -> AppResult<()> {
     let out = run_git(root, &["init"])?;
     if !out.status.success() {
@@ -255,6 +321,8 @@ pub fn init(root: &Path) -> AppResult<()> {
 }
 
 /// 删除分支（-D 强制；用于清理 worktree 运行的分支）。
+///
+/// @author chiangyang
 pub fn branch_delete(root: &Path, branch: &str) -> AppResult<()> {
     require_repo(root)?;
     let out = run_git(root, &["branch", "-D", branch])?;
@@ -265,6 +333,8 @@ pub fn branch_delete(root: &Path, branch: &str) -> AppResult<()> {
 }
 
 /// 列出 `workbench/*` 分支。
+///
+/// @author chiangyang
 pub fn workbench_branches(root: &Path) -> AppResult<Vec<String>> {
     require_repo(root)?;
     let out = run_git(
@@ -287,11 +357,14 @@ pub fn workbench_branches(root: &Path) -> AppResult<Vec<String>> {
 }
 
 /// 创建 worktree 与分支 `workbench/<run_id>`，返回 worktree 路径。
+///
+/// @author chiangyang
 pub fn worktree_add(root: &Path, run_id: &str, worktree_path: &Path) -> AppResult<()> {
     require_repo(root)?;
     if let Some(parent) = worktree_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // 以当前 HEAD 为基线创建 workbench/<run_id> 分支并检出到独立 worktree
     let branch = format!("workbench/{run_id}");
     let path_str = worktree_path.to_string_lossy().to_string();
     let out = run_git(root, &["worktree", "add", "-b", &branch, &path_str, "HEAD"])?;
@@ -301,6 +374,9 @@ pub fn worktree_add(root: &Path, run_id: &str, worktree_path: &Path) -> AppResul
     Ok(())
 }
 
+/// 强制移除指定的 worktree。
+///
+/// @author chiangyang
 pub fn worktree_remove(root: &Path, worktree_path: &Path) -> AppResult<()> {
     require_repo(root)?;
     let path_str = worktree_path.to_string_lossy().to_string();
@@ -312,6 +388,8 @@ pub fn worktree_remove(root: &Path, worktree_path: &Path) -> AppResult<()> {
 }
 
 /// fast-forward 合并：先判断分支是否有新提交（无 → GIT_NOTHING_TO_MERGE）。
+///
+/// @author chiangyang
 pub fn merge_ff(root: &Path, branch: &str) -> AppResult<GitMergeResult> {
     require_repo(root)?;
     let count = run_git(root, &["rev-list", "--count", &format!("HEAD..{branch}")])?;
@@ -334,6 +412,7 @@ pub fn merge_ff(root: &Path, branch: &str) -> AppResult<GitMergeResult> {
             conflicted_files: vec![],
         });
     }
+    // 合并失败时先收集冲突文件再中止合并：有冲突返回冲突列表，否则按不可快进报错
     let conflicted: Vec<String> = match run_git(root, &["diff", "--name-only", "--diff-filter=U"]) {
         Ok(o) => stdout_text(&o)
             .lines()
@@ -358,6 +437,8 @@ pub fn merge_ff(root: &Path, branch: &str) -> AppResult<GitMergeResult> {
 }
 
 /// 打 tag（禁止强制覆盖已有 tag）。
+///
+/// @author chiangyang
 pub fn tag(root: &Path, name: &str) -> AppResult<()> {
     require_repo(root)?;
     let out = run_git(root, &["tag", name])?;
@@ -368,6 +449,8 @@ pub fn tag(root: &Path, name: &str) -> AppResult<()> {
 }
 
 /// 在 worktree 内做快照提交（`git add -A` 遵守 .gitignore）。
+///
+/// @author chiangyang
 pub fn commit_snapshot(dir: &Path, stage_id: &str, stage_name: &str) -> AppResult<Option<String>> {
     if !is_repo(dir) {
         return Ok(None);

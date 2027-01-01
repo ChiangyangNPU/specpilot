@@ -1,7 +1,12 @@
 //! 换行风格：读取兼容 CRLF，写回保留原文件风格；新文件跟随平台。
+//!
+//! @author chiangyang
 
 use serde::{Deserialize, Serialize};
 
+/// 文本换行风格：LF、CRLF 或混合。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Eol {
@@ -12,6 +17,8 @@ pub enum Eol {
 
 impl Eol {
     /// 当前平台的默认换行（Windows 为 CRLF，其他为 LF）。
+    ///
+    /// @author chiangyang
     pub fn platform_default() -> Eol {
         if cfg!(windows) {
             Eol::Crlf
@@ -21,6 +28,9 @@ impl Eol {
     }
 }
 
+/// 检测文本的换行风格（同时存在 CRLF 与其他换行记为 `Mixed`）。
+///
+/// @author chiangyang
 pub fn detect_eol(text: &str) -> Eol {
     let crlf = text.matches("\r\n").count();
     let lf_only = text.matches('\n').count() - crlf;
@@ -33,11 +43,15 @@ pub fn detect_eol(text: &str) -> Eol {
 }
 
 /// 归一为 LF（编辑与解析前使用）。
+///
+/// @author chiangyang
 pub fn to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// 按原文件风格写回（Mixed 保持 LF 归一后的内容，由调用方决定）。
+///
+/// @author chiangyang
 pub fn apply_eol(lf_text: &str, eol: Eol) -> String {
     match eol {
         Eol::Crlf => lf_text.replace('\n', "\r\n"),

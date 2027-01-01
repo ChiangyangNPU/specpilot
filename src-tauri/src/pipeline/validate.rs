@@ -1,18 +1,27 @@
 //! 流水线定义校验（AC-9.2 / 02-design 4.6.2）。
+//!
+//! @author chiangyang
 
 use std::collections::{HashMap, HashSet};
 
 use crate::pipeline::definition::{PipelineDefinition, Stage, ValidationError};
 use crate::pipeline::template::{extract_vars, is_known_var};
 
+/// 合法的阶段 `kind` 取值。
+///
+/// @author chiangyang
 const KINDS: &[&str] = &["agent", "command", "gate", "checkpoint", "review"];
 
+/// 词法判断相对路径是否未越出根目录：拒绝绝对路径、根与前缀，以及任何使深度为负的 `..`；不访问文件系统。
+///
+/// @author chiangyang
 fn lexically_within(rel: &str) -> bool {
     use std::path::{Component, Path};
     let p = Path::new(rel);
     if p.is_absolute() {
         return false;
     }
+    // 深度计数：`..` 减一、普通分量加一；深度一旦为负说明已越过根
     let mut depth = 0i32;
     for c in p.components() {
         match c {
@@ -30,6 +39,9 @@ fn lexically_within(rel: &str) -> bool {
     true
 }
 
+/// id 规则（流水线 id 与阶段 id）：非空，仅小写字母、数字、`-`、`_`。
+///
+/// @author chiangyang
 fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
@@ -37,6 +49,11 @@ fn is_valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
+/// 校验定义并返回全部错误（不短路）：id 合法性与唯一性、各 kind 的必需字段、回边与引用的可达性、
+/// `session` 引用、模板变量与路径边界、修复阶段可达性、至少一个 agent 阶段。
+/// `skill_dir` 目前仅保留参数，skill 路径只做词法检查。
+///
+/// @author chiangyang
 pub fn validate(
     def: &PipelineDefinition,
     skill_dir: Option<&std::path::Path>,
@@ -131,6 +148,7 @@ pub fn validate(
                 ),
                 Some(&target_idx) => {
                     let target = &def.stages[target_idx];
+                    // 回边指向更晚的阶段时，目标必须是 entry = on_fail 的修复阶段
                     if target_idx > i && !target.entry_on_fail() {
                         errors.push(
                             ValidationError::new("INVALID_ON_FAIL_TARGET")
@@ -218,6 +236,7 @@ pub fn validate(
                             }
                         }
                         "skill" => {
+                            // skill_dir 暂未参与：skill 路径同样只做词法越界判断
                             let _ = skill_dir;
                             if !lexically_within(&v.name) {
                                 errors.push(
@@ -261,6 +280,8 @@ pub fn validate(
 }
 
 /// 从 stage 列表取 id 索引。
+///
+/// @author chiangyang
 pub fn index_map(def: &PipelineDefinition) -> HashMap<&str, usize> {
     def.stages
         .iter()
@@ -270,6 +291,8 @@ pub fn index_map(def: &PipelineDefinition) -> HashMap<&str, usize> {
 }
 
 /// 未使用的辅助：判断阶段是否为 agent 且声明了 outputs（供引擎快照提交使用）。
+///
+/// @author chiangyang
 pub fn has_outputs(stage: &Stage) -> bool {
     !stage.outputs.is_empty()
 }

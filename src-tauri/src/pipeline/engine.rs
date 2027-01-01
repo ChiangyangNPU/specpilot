@@ -1,5 +1,7 @@
 //! 流水线状态机：`transition(state, def, cmd) -> (RunState, Vec<Effect>)` 纯函数。
 //! 副作用（spawn agent、执行命令、评估门禁、持久化、发事件）由 actor 执行。
+//!
+//! @author chiangyang
 
 use std::collections::HashMap;
 
@@ -8,80 +10,122 @@ use serde_json::json;
 
 use crate::pipeline::definition::PipelineDefinition;
 
+/// 运行级状态（序列化为 snake_case 供前端与存储使用）；`Cancelled` / `Delivered` / `Failed` 为终态。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
+    /// 已创建未启动。
     Queued,
+    /// 某阶段执行中。
     Running,
+    /// 停在检查点等待用户动作。
     WaitingCheckpoint,
+    /// 需人工介入（失败且无回边 / 轮次耗尽 / 内部错误）。
     NeedsAttention,
+    /// 熔断：修复轮次耗尽且策略为 `trip`，需用户重置断路器。
     Tripped,
+    /// 应用退出后恢复出的中断态，可 `Resume`。
     Interrupted,
+    /// 用户取消，终态。
     Cancelled,
+    /// 全部阶段完成，终态。
     Delivered,
+    /// 不可恢复错误（无可执行阶段 / 未知阶段种类），终态。
     Failed,
 }
 
+/// 阶段级状态。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StageStatus {
+    /// 尚未进入。
     Pending,
+    /// 执行中（含逐任务验证进行中）。
     Executing,
+    /// 等待用户澄清。
     WaitingInput,
+    /// 通过（含澄清耗尽后按默认假设通过）。
     Passed,
+    /// 失败。
     Failed,
+    /// 跳过（条件不满足 / 命令未配置 / 用户跳过门禁）。
     Skipped,
 }
 
+/// 单个阶段的运行时状态（与 `def.stages` 按下标对齐）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StageState {
     pub stage_id: String,
     pub status: StageStatus,
+    /// 进入次数，每次进入阶段加一（含修复重入）。
     pub attempt: u32,
+    /// 结束标记：`DONE` / `FAILED` / 跳过原因码 / 检查点动作 id。
     pub end_status: Option<String>,
+    /// 逐任务阶段当前正在处理的任务 ID。
     pub task_id: Option<String>,
+    /// 进入阶段时携带的反馈（修复指令 / 用户回答），或本次失败的原因。
     pub feedback: Option<String>,
 }
 
+/// 运行处于等待态时的具体原因与载荷（`RunState.waiting`，以 `type` 字段区分）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Waiting {
+    /// 等待用户回答澄清问题。
     Clarification {
         stage_id: String,
         questions: Vec<String>,
         round: u32,
         max: u32,
     },
-    Checkpoint {
-        stage_id: String,
-    },
+    /// 停在检查点等待确认或打回。
+    Checkpoint { stage_id: String },
+    /// 需人工介入；`kind` 如 `on_fail_exhausted` / `internal_error`。
     Attention {
         kind: String,
         stage_id: Option<String>,
     },
-    TaskCheck {
-        stage_id: String,
-        task_id: String,
-    },
+    /// 逐任务机械验证进行中。
+    TaskCheck { stage_id: String, task_id: String },
 }
 
+/// 一次运行的完整可序列化状态；`transition` 以克隆方式产出新状态，历史状态不被修改。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunState {
     pub id: String,
     pub status: RunStatus,
+    /// 当前阶段在 `def.stages` 中的下标；未开始或已结束时为 `None`。
     pub current: Option<usize>,
     pub stages: Vec<StageState>,
+    /// 轮次计数：键为 `<失败阶段>-><修复目标>` 或 `review:<阶段>`。
     pub rounds: HashMap<String, u32>,
+    /// 是否已熔断；重置断路器后清零。
     pub tripped: bool,
+    /// 各阶段已用的澄清次数。
     pub clarify_count: HashMap<String, u32>,
+    /// 澄清耗尽后置位：后续门禁需校验 7.2 假设表。
     pub require_assumptions: bool,
     pub waiting: Option<Waiting>,
+    /// 熔断重置时用户给出的新指引。
     pub last_guidance: Option<String>,
     pub summary: Option<String>,
 }
 
 impl RunState {
+    /// 按定义构造 `Queued` 初始状态，所有阶段置 `Pending`。
+    ///
+    /// @author chiangyang
     pub fn initial(def: &PipelineDefinition, id: &str) -> Self {
         Self {
             id: id.to_string(),
@@ -109,39 +153,62 @@ impl RunState {
         }
     }
 
+    /// 当前阶段 id；无当前阶段（未开始 / 已结束）为 `None`。
+    ///
+    /// @author chiangyang
     pub fn current_stage_id<'a>(&self, def: &'a PipelineDefinition) -> Option<&'a str> {
         self.current.map(|i| def.stages[i].id.as_str())
     }
 }
 
+/// actor 回传给引擎的当前阶段结果（作为 `RunCommand::Outcome` 载荷）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StageOutcome {
+    /// 通过。
     Passed,
+    /// 失败，携带反馈文本（进入 on_fail 时作为修复指令）。
     Failed(String),
+    /// 跳过，携带原因码（如 `CONDITION_NOT_MET`）。
     Skipped(String),
+    /// 需要澄清，携带问题列表。
     NeedInput(Vec<String>),
+    /// 逐任务阶段：单个任务完成，携带任务 ID，触发机械验证。
     TaskDone(String),
 }
 
+/// 驱动状态机的命令（UI 操作、actor 回传结果、应用恢复等）；不适用于当前状态的命令被忽略。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunCommand {
+    /// 从 `Queued` 启动，进入第一个正常入口阶段。
     Start,
+    /// actor 回传当前阶段的结果。
     Outcome(StageOutcome),
+    /// 澄清回答，作为反馈重入当前阶段。
     Answer(String),
-    Checkpoint {
-        action_id: String,
-        text: String,
-    },
+    /// 检查点动作：`action_id` 为 `confirm` / `accept` / `accept_blocked` 或打回目标的 id，`text` 为说明。
+    Checkpoint { action_id: String, text: String },
+    /// 熔断后重置断路器，携带用户新指引。
     ResetBreaker(String),
+    /// 需人工介入时的处置：`retry_stage` / `treat_as_clarification` / `treat_as_done` / `skip_gate`。
     Attention {
         action: String,
         text: Option<String>,
     },
+    /// 回滚到指定阶段，并清空其后所有阶段的状态。
     Rollback(String),
+    /// 从 `Interrupted` 恢复。
     Resume,
+    /// 取消运行。
     Cancel,
 }
 
+/// 状态转换要求 actor 执行的副作用；actor 逐个执行，结果再经 `RunCommand::Outcome` 回传。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// actor 按阶段 kind 分派：agent/review → spawn；gate → 评估；command → 执行
@@ -150,26 +217,31 @@ pub enum Effect {
         attempt: u32,
         feedback: Option<String>,
     },
-    RunTaskCheck {
-        stage_id: String,
-        task_id: String,
-    },
-    OpenCheckpoint {
-        stage_id: String,
-    },
+    /// 对刚完成的任务运行项目命令做机械验证。
+    RunTaskCheck { stage_id: String, task_id: String },
+    /// 打开检查点：组装载荷并推送事件。
+    OpenCheckpoint { stage_id: String },
+    /// 推送任意事件（如澄清待答）。
     Emit {
         event: String,
         payload: serde_json::Value,
     },
+    /// 置位取消标志，终止 agent 子进程。
     StopAgent,
+    /// 运行完成；主循环据此退出。
     RunFinished,
 }
 
+/// 按 id 查找阶段在 `def.stages` 中的下标。
+///
+/// @author chiangyang
 fn find_index(def: &PipelineDefinition, id: &str) -> Option<usize> {
     def.stages.iter().position(|s| s.id == id)
 }
 
 /// 进入某阶段：状态置 Executing、attempt+1，并按阶段种类产出首个 Effect。
+///
+/// @author chiangyang
 fn enter_stage(
     state: &mut RunState,
     def: &PipelineDefinition,
@@ -214,6 +286,8 @@ fn enter_stage(
 }
 
 /// 线性推进：从 `from_idx` 的下一阶段继续；没有下一阶段则运行交付完成。
+///
+/// @author chiangyang
 fn advance_linear(
     state: &mut RunState,
     def: &PipelineDefinition,
@@ -233,6 +307,9 @@ fn advance_linear(
     }
 }
 
+/// 置为 `NeedsAttention` 并记录介入类型与关联阶段。
+///
+/// @author chiangyang
 fn enter_attention(state: &mut RunState, kind: &str, stage_id: Option<String>) {
     state.status = RunStatus::NeedsAttention;
     state.waiting = Some(Waiting::Attention {
@@ -242,6 +319,8 @@ fn enter_attention(state: &mut RunState, kind: &str, stage_id: Option<String>) {
 }
 
 /// 纯函数状态转换。
+///
+/// @author chiangyang
 pub fn transition(
     state: &RunState,
     def: &PipelineDefinition,
@@ -283,6 +362,7 @@ pub fn transition(
             next.tripped = false;
             next.rounds.clear();
             next.last_guidance = Some(guidance.clone());
+            // 当前阶段有 on_fail 目标则进入修复阶段，否则重跑当前阶段；两者都携带用户新指引
             if let Some(idx) = next.current {
                 let target = def.stages[idx]
                     .on_fail
@@ -318,6 +398,7 @@ pub fn transition(
             let Some(idx) = next.current else {
                 return (next, effects);
             };
+            // 仅在等待澄清时生效：以用户回答作为反馈重启同一阶段（attempt 不变）
             let is_clarify = matches!(&next.waiting, Some(Waiting::Clarification { .. }));
             if is_clarify && next.stages[idx].status == StageStatus::WaitingInput {
                 next.stages[idx].status = StageStatus::Executing;
@@ -544,6 +625,7 @@ pub fn transition(
                 return (next, effects);
             };
             let of = of_spec.resolve(def.meta.max_fix_rounds);
+            // 轮次按「失败阶段->修复目标」分别累计；修复通过后重跑本阶段不会重置计数
             let key = format!("{}->{}", stage.id, of.target);
             let used = *next.rounds.get(&key).unwrap_or(&0);
             let max = of.max_rounds.unwrap_or(def.meta.max_fix_rounds);
@@ -571,6 +653,9 @@ pub fn transition(
     (next, effects)
 }
 
+/// 阶段通过后的收尾：review 阶段若反馈中含评审发现信号则回传 `target`（受 `max_rounds` 约束），否则线性推进。
+///
+/// @author chiangyang
 fn finish_pass(
     mut next: RunState,
     def: &PipelineDefinition,

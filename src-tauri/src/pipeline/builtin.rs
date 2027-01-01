@@ -1,10 +1,17 @@
 //! 内置 SpecPilot 流水线定义（include_str! 嵌入，只读）。
+//!
+//! @author chiangyang
 
 use crate::pipeline::definition::{parse_definition, PipelineDefinition, ValidationError};
 
+/// 编译期嵌入的内置 SpecPilot 流水线 TOML 原文（`src-tauri/pipelines/specpilot.toml`）。
+///
+/// @author chiangyang
 pub const SPECPILOT_TOML: &str = include_str!("../../pipelines/specpilot.toml");
 
 /// 解析内置定义（应恒成功；失败意味着仓库内 TOML 损坏）。
+///
+/// @author chiangyang
 pub fn builtin_specpilot() -> Result<PipelineDefinition, Vec<ValidationError>> {
     parse_definition(SPECPILOT_TOML)
 }

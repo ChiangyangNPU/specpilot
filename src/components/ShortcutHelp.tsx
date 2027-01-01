@@ -1,6 +1,12 @@
+/**
+ * 快捷键帮助弹窗：按分组列出全局快捷键及其平台化按键徽标。
+ *
+ * @author chiangyang
+ */
 import { t, type MessageKey } from "../i18n";
 import { HOTKEY_TABLE, formatCombo } from "../lib/hotkeys";
 
+/** 分组与展示顺序：每组由标题 i18n 键与快捷键 id 列表组成。 @author chiangyang */
 const GROUPS: { titleKey: MessageKey; ids: string[] }[] = [
   { titleKey: "shortcuts.group.general", ids: ["help", "settings", "quickOpen", "escape"] },
   { titleKey: "shortcuts.group.editor", ids: ["save", "closeTab"] },
@@ -8,6 +14,7 @@ const GROUPS: { titleKey: MessageKey; ids: string[] }[] = [
   { titleKey: "shortcuts.group.terminal", ids: ["terminal"] },
 ];
 
+/** 快捷键 id 到名称 i18n 键的映射；未登记的 id 直接显示 id 本身。 @author chiangyang */
 const LABEL_KEYS: Record<string, MessageKey> = {
   help: "hotkey.help",
   settings: "hotkey.settings",
@@ -20,6 +27,7 @@ const LABEL_KEYS: Record<string, MessageKey> = {
   terminal: "hotkey.terminal",
 };
 
+/** 关闭按钮的叉号图标。 @author chiangyang */
 function CloseIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
@@ -28,8 +36,13 @@ function CloseIcon() {
   );
 }
 
-/** 快捷键帮助弹窗：列出全局与各区域快捷键（Mod+/ 打开，Esc 关闭）。 */
+/**
+ * 快捷键帮助弹窗：列出全局与各区域快捷键（Mod+/ 打开，Esc 关闭）。
+ *
+ * @author chiangyang
+ */
 export default function ShortcutHelp({ onClose }: { onClose: () => void }) {
+  // 平台决定 Mod 徽标的展示（Mac 显示 ⌘）
   const isMac =
     typeof document !== "undefined" &&
     document.documentElement.classList.contains("platform-mac");

@@ -1,14 +1,26 @@
 //! 阶段结束判定协议：`<<<SPECPILOT_STATUS ... >>>` 状态块解析（02-design 4.4.4）。
+//!
+//! @author chiangyang
 
+/// 状态块 `STATUS:` 行的取值。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusKind {
+    /// Agent 声明阶段完成。
     Done,
+    /// 需要用户澄清，问题来自 `QUESTIONS` 段。
     NeedInput,
+    /// Agent 无法继续，引擎按失败处理。
     Blocked,
+    /// 逐任务阶段：单个任务完成，`TASK:` 给出任务 ID。
     TaskDone,
 }
 
 impl StatusKind {
+    /// 返回协议中的大写文本（`DONE` / `NEED_INPUT` / `BLOCKED` / `TASK_DONE`）。
+    ///
+    /// @author chiangyang
     pub fn as_str(&self) -> &'static str {
         match self {
             StatusKind::Done => "DONE",
@@ -19,20 +31,35 @@ impl StatusKind {
     }
 }
 
+/// 解析出的状态块：`status` 必有，其余字段按块内是否出现对应键取值。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusBlock {
     pub status: StatusKind,
     pub summary: Option<String>,
     pub questions: Vec<String>,
+    /// `TASK:` 给出的任务 ID（仅 `TASK_DONE` 有意义）。
     pub task: Option<String>,
     pub outputs: Vec<String>,
+    /// `FINDINGS:` 的数值；review 阶段大于 0 表示仍有未处理发现。
     pub findings: Option<u32>,
+    /// 起止标记之间的原文（已 trim）。
     pub body: String,
 }
 
+/// 状态块起始标记；其后直到结束标记的键值行即状态块内容。
+///
+/// @author chiangyang
 const START: &str = "<<<SPECPILOT_STATUS";
+/// 状态块结束标记。
+///
+/// @author chiangyang
 const END: &str = ">>>";
 
+/// 把 `STATUS:` 的值映射为 `StatusKind`（大小写不敏感、忽略首尾空白）；未知值返回 `None`。
+///
+/// @author chiangyang
 fn parse_status_value(v: &str) -> Option<StatusKind> {
     match v.trim().to_ascii_uppercase().as_str() {
         "DONE" => Some(StatusKind::Done),
@@ -44,7 +71,10 @@ fn parse_status_value(v: &str) -> Option<StatusKind> {
 }
 
 /// 解析文本中最后一个状态块；不存在或畸形返回 None。
+///
+/// @author chiangyang
 pub fn parse_status_block(text: &str) -> Option<StatusBlock> {
+    // 取最后一个状态块：Agent 可能输出多块，以最终一块为准
     let start = text.rfind(START)?;
     let after = &text[start + START.len()..];
     let end = after.find(END)?;
@@ -60,6 +90,7 @@ pub fn parse_status_block(text: &str) -> Option<StatusBlock> {
     let mut findings: Option<u32> = None;
     let mut in_questions = false;
 
+    // 逐行状态机：进入 QUESTIONS 段后，`Q:` 开头为新问题，遇到已知键结束该段，其余行并入上一条问题
     for line in &lines {
         if line.is_empty() {
             continue;
@@ -123,6 +154,7 @@ pub fn parse_status_block(text: &str) -> Option<StatusBlock> {
         }
     }
 
+    // 块内缺少 STATUS 行或其值未知：status 仍为 None，整体视为畸形块
     Some(StatusBlock {
         status: status?,
         summary,
@@ -134,6 +166,9 @@ pub fn parse_status_block(text: &str) -> Option<StatusBlock> {
     })
 }
 
+/// 判断大写键名是否为状态块协议的已知键（用于判定 QUESTIONS 段结束）。
+///
+/// @author chiangyang
 fn is_known_key(k: &str) -> bool {
     matches!(
         k,
@@ -142,6 +177,8 @@ fn is_known_key(k: &str) -> bool {
 }
 
 /// 未找到状态块时用于"按产物存在性兜底"的判定辅助：提取最后一条消息里的正文（去掉块）。
+///
+/// @author chiangyang
 pub fn strip_status_block(text: &str) -> String {
     if let Some(start) = text.rfind(START) {
         if let Some(rel_end) = text[start..].find(END) {

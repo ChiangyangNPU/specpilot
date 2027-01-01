@@ -1,3 +1,9 @@
+/**
+ * 自绘窗口标题栏：品牌图标、项目信息、Agent 状态、主题切换、快捷键 / 设置入口，
+ * 以及 Windows/Linux 下的窗口控制钮（Mac 使用系统控制钮）。
+ *
+ * @author chiangyang
+ */
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { t } from "../i18n";
@@ -5,6 +11,7 @@ import { call } from "../lib/ipc";
 import markUrl from "../assets/mark.svg";
 import { useAppStore } from "../stores/app-store";
 
+/** 设置按钮的齿轮图标。 @author chiangyang */
 function GearIcon() {
   return (
     <svg
@@ -24,7 +31,11 @@ function GearIcon() {
   );
 }
 
-/** 主题按钮：浅色显示月亮（点击切深色），深色显示太阳（点击切浅色），与 TMD 一致。 */
+/**
+ * 主题按钮：浅色显示月亮（点击切深色），深色显示太阳（点击切浅色），与 TMD 一致。
+ *
+ * @author chiangyang
+ */
 function MoonIcon() {
   return (
     <svg
@@ -43,6 +54,7 @@ function MoonIcon() {
   );
 }
 
+/** 深色模式下主题按钮的太阳图标。 @author chiangyang */
 function SunIcon() {
   return (
     <svg
@@ -69,6 +81,7 @@ function SunIcon() {
   );
 }
 
+/** 快捷键帮助按钮的键盘图标。 @author chiangyang */
 function KeyboardIcon() {
   return (
     <svg
@@ -88,18 +101,38 @@ function KeyboardIcon() {
   );
 }
 
+/**
+ * 判断事件目标是否为按钮 / 链接 / 输入框等交互控件（或标了 `data-no-drag` 的元素），
+ * 用于让这些控件不触发标题栏拖拽。
+ *
+ * @param target 事件目标
+ * @returns 是否交互控件
+ *
+ * @author chiangyang
+ */
 function isInteractive(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   return !!el?.closest("button, a, input, select, textarea, [data-no-drag]");
 }
 
+/**
+ * 是否 Mac 平台（根据 `html` 元素上的 `platform-mac` 类判定）。
+ *
+ * @returns 是否 Mac
+ *
+ * @author chiangyang
+ */
 function isMacPlatform(): boolean {
   return typeof document !== "undefined" && document.documentElement.classList.contains("platform-mac");
 }
 
-/** 自绘标题栏：整条可拖拽（按钮等交互控件除外），双击切换最大化。
- *  不显示产品名，只画图标；图标与主题按钮放在窗口控制钮的镜像边界处：
- *  Mac 右侧为「主题 图标」，Windows/Linux 左侧为「图标 主题」。 */
+/**
+ * 自绘标题栏：整条可拖拽（按钮等交互控件除外），双击切换最大化。
+ * 不显示产品名，只画图标；图标与主题按钮放在窗口控制钮的镜像边界处：
+ * Mac 右侧为「主题 图标」，Windows/Linux 左侧为「图标 主题」。
+ *
+ * @author chiangyang
+ */
 export default function TitleBar({
   onOpenSettings,
   onOpenHelp,
@@ -113,18 +146,22 @@ export default function TitleBar({
   const [maximized, setMaximized] = useState(false);
 
   const themeSetting = settings?.appearance.theme ?? "system";
+  // system 模式跟随系统深浅色偏好：渲染时读取一次 prefers-color-scheme
   const prefersDark =
     typeof window !== "undefined" &&
     (window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? false);
   const isDark = themeSetting === "dark" || (themeSetting === "system" && prefersDark);
+  /** 在深色 / 浅色之间切换并持久化到设置。 @author chiangyang */
   const toggleTheme = () => {
     void updateSettings({ appearance: { theme: isDark ? "light" : "dark" } });
   };
 
   useEffect(() => {
+    // 非 Mac 平台自绘窗口控制钮，需跟踪最大化状态以切换「最大化 / 还原」图标；Mac 用系统控制钮无需跟踪
     if (mac) return;
     const win = getCurrentWindow();
     let unlisten: (() => void) | undefined;
+    /** 查询窗口是否最大化并更新状态。 @author chiangyang */
     const refresh = () => {
       void win
         .isMaximized()
@@ -132,6 +169,7 @@ export default function TitleBar({
         .catch(() => undefined);
     };
     refresh();
+    // 借窗口 resize 时机刷新（最大化 / 还原都会触发 resize）
     win
       .onResized(refresh)
       .then((fn) => {
@@ -141,7 +179,15 @@ export default function TitleBar({
     return () => unlisten?.();
   }, [mac]);
 
+  /**
+   * 标题栏按下：仅左键单击且目标不是交互控件时开始拖动窗口。
+   *
+   * @param e 鼠标事件
+   *
+   * @author chiangyang
+   */
   const onMouseDown = (e: React.MouseEvent) => {
+    // e.detail !== 1 过滤双击的第二次按下，避免双击切换最大化时又触发拖拽
     if (e.button !== 0 || e.detail !== 1) return;
     if (isInteractive(e.target)) return;
     void getCurrentWindow()
@@ -149,11 +195,19 @@ export default function TitleBar({
       .catch(() => undefined);
   };
 
+  /**
+   * 标题栏双击：切换最大化 / 还原。
+   *
+   * @param e 鼠标事件
+   *
+   * @author chiangyang
+   */
   const onDoubleClick = (e: React.MouseEvent) => {
     if (isInteractive(e.target)) return;
     void call("win_max_toggle").catch(() => undefined);
   };
 
+  // Agent 状态点：未安装 off；已登录 ok；未登录 danger；登录态未知 warn
   const dotClass = claude
     ? claude.installed
       ? claude.login === "yes"
@@ -164,6 +218,7 @@ export default function TitleBar({
       : "off"
     : "off";
 
+  // 图标与主题按钮分别单独构造，便于按平台做镜像排列（见组件说明）
   const brandMark = (
     <div className="titlebar-brand" title={t("app.name")}>
       <img className="brand-mark" src={markUrl} alt="" aria-hidden />

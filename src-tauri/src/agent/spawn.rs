@@ -1,9 +1,13 @@
 //! Agent CLI 参数构造（02-design 4.3.6）与 prompt 走 stdin 的约定。
 //! 只做参数装配（可单测），进程生命周期在 `cmd/chat.rs` 的异步任务里。
+//!
+//! @author chiangyang
 
 use std::path::{Path, PathBuf};
 
 /// 构造 `claude` 的 argv（不含可执行文件路径）。
+///
+/// @author chiangyang
 pub fn claude_args(
     model: Option<&str>,
     permission: &str,
@@ -46,6 +50,8 @@ pub fn claude_args(
 }
 
 /// 构造 `codex` 的 argv（不含可执行文件路径）；prompt 由末尾 `-` 从 stdin 读取。
+///
+/// @author chiangyang
 pub fn codex_args(
     model: Option<&str>,
     permission: &str,
@@ -98,6 +104,8 @@ pub fn codex_args(
 
 /// 运行前的 agent 侧准备：dsh 需要在 `data_dir` 写出叠加到 headless profile 的 patch
 /// （恢复凭据存储 + 模型覆盖），返回应传给 `build_args` 的路径；其他 agent 返回 `None`。
+///
+/// @author chiangyang
 pub fn prepare(
     agent_id: &str,
     data_dir: &Path,
@@ -115,6 +123,8 @@ pub fn prepare(
 /// `patch_path` 为叠加到 headless profile 的 patch 文件（恢复凭据存储 + 模型覆盖）；新会话不传
 /// `--session-id`（id 由 `session` 事件回报），恢复会话用 `--session-id`；工作目录取进程 cwd。
 /// 注意 `--patch` 是 dsh 启动器层的 flag，必须排在 `--json` 等 app 参数之前，否则会被当作 app 的未知选项。
+///
+/// @author chiangyang
 pub fn dsh_args(
     permission: &str,
     resume_session_id: Option<&str>,
@@ -144,6 +154,8 @@ pub fn dsh_args(
 }
 
 /// 按 agent 分派参数构造；`dsh_patch` 仅 deepseek 使用（见 `prepare`）。
+///
+/// @author chiangyang
 pub fn build_args(
     agent_id: &str,
     model: Option<&str>,

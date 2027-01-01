@@ -1,6 +1,8 @@
 //! 模板渲染：只做字符串替换，不执行任何表达式。
 //! 变量：{{skill:<rel>}}、{{input:<rel>}}、{{project.name}}、{{project.commands.build|lint|test}}、
 //! {{requirement}}、{{run.id}}、{{run.id.short}}、{{run.date}}、{{run.summary}}、{{run.case_ids}}。
+//!
+//! @author chiangyang
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -10,6 +12,9 @@ use regex::Regex;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::platform::paths::resolve_under;
 
+/// 项目配置的 build / lint / test 命令（来自项目设置，未配置为 `None`）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Default)]
 pub struct ProjectCommands {
     pub build: Option<String>,
@@ -18,6 +23,9 @@ pub struct ProjectCommands {
 }
 
 impl ProjectCommands {
+    /// 按 `build` / `lint` / `test` 键取命令；未配置或未知键返回空串。
+    ///
+    /// @author chiangyang
     pub fn get(&self, key: &str) -> &str {
         match key {
             "build" => self.build.as_deref().unwrap_or(""),
@@ -28,31 +36,50 @@ impl ProjectCommands {
     }
 }
 
+/// 渲染上下文：文件引用的根目录与各简单变量的取值（全部借用，不拥有数据）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone)]
 pub struct TemplateContext<'a> {
+    /// skill 目录：`{{skill:<rel>}}` 的根。
     pub skill_dir: &'a Path,
+    /// 项目根：`{{input:<rel>}}` 的根。
     pub project_root: &'a Path,
     pub project_name: &'a str,
+    /// 项目命令，供 `{{project.commands.build|lint|test}}` 使用。
     pub commands: &'a ProjectCommands,
     pub requirement: &'a str,
     pub run_id: &'a str,
+    /// `{{run.date}}` 的值，格式 `YYYY-MM-DD`。
     pub run_date: &'a str,
     pub run_summary: &'a str,
+    /// `{{run.case_ids}}` 的值，逗号分隔的用例 ID。
     pub case_ids: &'a str,
 }
 
+/// 模板中一个 `{{...}}` 变量的引用（已按前缀分类）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VarRef {
     pub kind: String, // "skill" | "input" | "var"
     pub name: String, // 相对路径或变量名
+    /// 花括号内的原文（已 trim，含 `skill:` / `input:` 前缀）。
     pub raw: String,
 }
 
+/// 惰性编译并缓存变量匹配正则：`{{ 变量 }}`，花括号内侧允许空白；变量名以字母或 `_` 开头，
+/// 后续可含数字及 `_ . : / -`，捕获组即变量名。
+///
+/// @author chiangyang
 fn var_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\{\{\s*([A-Za-z_][A-Za-z0-9_.:/\-]*)\s*\}\}").unwrap())
 }
 
+/// 按出现顺序提取模板中的全部变量引用（不去重）；带 `skill:` / `input:` 前缀归为文件引用，其余为普通变量。
+///
+/// @author chiangyang
 pub fn extract_vars(template: &str) -> Vec<VarRef> {
     var_regex()
         .captures_iter(template)
@@ -82,6 +109,8 @@ pub fn extract_vars(template: &str) -> Vec<VarRef> {
 }
 
 /// 已知的简单变量集合（可带前缀 project./run.）。
+///
+/// @author chiangyang
 pub fn is_known_var(name: &str) -> bool {
     matches!(
         name,
@@ -98,6 +127,9 @@ pub fn is_known_var(name: &str) -> bool {
     )
 }
 
+/// 读取文件全文；IO 错误转为带路径的 `IoError`。路径是否越界由调用方经 `resolve_under` 保证。
+///
+/// @author chiangyang
 fn read_bounded(path: &Path) -> AppResult<String> {
     std::fs::read_to_string(path).map_err(|e| {
         AppError::new(
@@ -107,7 +139,11 @@ fn read_bounded(path: &Path) -> AppResult<String> {
     })
 }
 
+/// 取 run id 末尾 8 个字符作为短 id（`{{run.id.short}}`）。
+///
+/// @author chiangyang
 fn short_id(run_id: &str) -> String {
+    // 反转 → 取前 8 个 → 再反转：按字符取尾部，既不切坏 UTF-8，长度不足 8 时也不会下溢
     run_id
         .chars()
         .rev()
@@ -119,7 +155,10 @@ fn short_id(run_id: &str) -> String {
 }
 
 /// 渲染模板；越界路径被拒绝（`PATH_OUTSIDE_PROJECT` / `PATH_OUTSIDE_SKILL`）。
+///
+/// @author chiangyang
 pub fn render(template: &str, ctx: &TemplateContext) -> AppResult<String> {
+    // 逐段拼接：`last` 记录已写出的位置，匹配之间的原文原样复制，匹配处写入替换文本
     let mut out = String::with_capacity(template.len());
     let mut last = 0;
     for caps in var_regex().captures_iter(template) {
@@ -133,6 +172,7 @@ pub fn render(template: &str, ctx: &TemplateContext) -> AppResult<String> {
             let path = resolve_under(ctx.project_root, rel.trim(), ErrorCode::PathOutsideProject)?;
             read_bounded(&path)?
         } else {
+            // 普通变量：未知名字直接报错而非留空，避免把拼写错误带进提示词
             match raw {
                 "requirement" => ctx.requirement.to_string(),
                 "project.name" => ctx.project_name.to_string(),

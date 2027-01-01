@@ -1,7 +1,12 @@
 //! 登录态判定与鉴权错误识别（VA-6 已实机核实）。
+//!
+//! @author chiangyang
 
 use serde::{Deserialize, Serialize};
 
+/// 登录态判定结果：已登录 / 未登录 / 无法判定（CLI 输出不符合已知格式时为 `Unknown`）；序列化为小写。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LoginState {
@@ -11,6 +16,8 @@ pub enum LoginState {
 }
 
 /// 鉴权错误模式（大小写不敏感匹配）。
+///
+/// @author chiangyang
 pub const AUTH_ERROR_PATTERNS: &[&str] = &[
     "not logged in",
     "not authenticated",
@@ -21,6 +28,9 @@ pub const AUTH_ERROR_PATTERNS: &[&str] = &[
     "login required",
 ];
 
+/// 文本是否命中 `AUTH_ERROR_PATTERNS` 之一（两边都转小写后做子串匹配）。
+///
+/// @author chiangyang
 pub fn is_auth_error(text: &str) -> bool {
     let lower = text.to_lowercase();
     AUTH_ERROR_PATTERNS
@@ -29,6 +39,8 @@ pub fn is_auth_error(text: &str) -> bool {
 }
 
 /// claude：`claude auth status --json` 输出 JSON，读取 `loggedIn` 布尔。
+///
+/// @author chiangyang
 pub fn parse_claude_login(stdout: &str) -> LoginState {
     match serde_json::from_str::<serde_json::Value>(stdout) {
         Ok(v) => match v.get("loggedIn").and_then(|x| x.as_bool()) {
@@ -41,6 +53,8 @@ pub fn parse_claude_login(stdout: &str) -> LoginState {
 }
 
 /// codex：`codex login status` 输出纯文本（VA-6），必须解析文本。
+///
+/// @author chiangyang
 pub fn parse_codex_login(stdout: &str) -> LoginState {
     let text = stdout.trim();
     if text.contains("Not logged in") {
@@ -61,6 +75,8 @@ pub fn parse_codex_login(stdout: &str) -> LoginState {
 /// - `env_key` 指定的环境变量非空 → Yes；环境变量缺失 → No
 /// - `requires_openai_auth = false`（本地/免鉴权供应商）→ Yes
 /// - 默认 `openai` 或无法判断 → None（回退到 `codex login status`）
+///
+/// @author chiangyang
 pub fn codex_custom_provider_login(
     config_toml: &str,
     env_lookup: impl Fn(&str) -> Option<String>,
@@ -103,6 +119,8 @@ pub fn codex_custom_provider_login(
 /// 综合 CLI 状态与本地配置得到 codex 最终登录态：
 /// CLI 说已登录则已登录；否则看自定义供应商配置；再否则看 `OPENAI_API_KEY` 环境变量；
 /// 都没有时保留 CLI 结论。
+///
+/// @author chiangyang
 pub fn resolve_codex_login(
     cli: LoginState,
     config_toml: Option<&str>,
@@ -129,6 +147,8 @@ pub fn resolve_codex_login(
 /// 启动环境 `DEEPSEEK_API_KEY` → `$DSH_HOME/.env` → 已保存凭据 `.credentials.yaml`
 /// （`refs` 下任一非空密钥，含 CC Switch 写入的自定义供应商密钥；或 DeepSeek 账号登录记录）。
 /// SpecPilot 运行时叠加恢复 patch，已保存凭据对 headless 任务同样生效，所以任一来源存在即视为已登录。
+///
+/// @author chiangyang
 pub fn resolve_dsh_login(
     credentials_yaml: Option<&str>,
     dotenv: Option<&str>,
@@ -148,12 +168,15 @@ pub fn resolve_dsh_login(
 }
 
 /// `.env` 文本里 `KEY=` 的值非空（忽略注释行）。
+///
+/// @author chiangyang
 fn dotenv_has_key(text: &str, key: &str) -> bool {
     text.lines().any(|line| {
         let line = line.trim();
         if line.starts_with('#') {
             return false;
         }
+        // 去掉包裹引号后判空：`KEY=""` / `KEY=''` 视为未设置
         line.split_once('=')
             .map(|(k, v)| {
                 k.trim() == key && !v.trim().trim_matches('"').trim_matches('\'').is_empty()
@@ -164,6 +187,8 @@ fn dotenv_has_key(text: &str, key: &str) -> bool {
 
 /// 文本级检查 `.credentials.yaml`：`refs` 段有非空值，或 `records` 段有 DeepSeek 账号记录。
 /// 不引入 YAML 解析器，也不读取具体的值。
+///
+/// @author chiangyang
 fn dsh_credentials_have_login(yaml: &str) -> bool {
     let mut section = String::new();
     for raw in yaml.lines() {
@@ -172,6 +197,7 @@ fn dsh_credentials_have_login(yaml: &str) -> bool {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+        // 靠缩进区分层级：顶格行是顶层键（取作当前段名），带缩进的行按当前段判定
         if !line.starts_with([' ', '\t']) {
             section = trimmed.split(':').next().unwrap_or("").trim().to_string();
             continue;

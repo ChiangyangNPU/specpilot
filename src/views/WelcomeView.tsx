@@ -1,9 +1,19 @@
+/**
+ * 欢迎页：未打开项目时的首屏，提供打开项目入口、最近项目列表与 Agent 安装 / 登录状态概览。
+ *
+ * @author chiangyang
+ */
 import { useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { t } from "../i18n";
 import markUrl from "../assets/mark.svg";
 import { useAppStore } from "../stores/app-store";
 
+/**
+ * 欢迎页组件：打开项目后由工作台取代；最近项目中路径已不存在的条目标红且禁止点击。
+ *
+ * @author chiangyang
+ */
 export default function WelcomeView() {
   const { projects, agents, refreshProjects, openProject, removeRecent, loadSettings } =
     useAppStore();
@@ -14,6 +24,11 @@ export default function WelcomeView() {
     void loadSettings();
   }, [refreshProjects, loadSettings]);
 
+  /**
+   * 弹出目录选择对话框并打开所选项目；用户取消（返回 null）时直接忽略。
+   *
+   * @author chiangyang
+   */
   const pickFolder = async () => {
     const selected = await open({ directory: true, multiple: false });
     if (typeof selected === "string" && selected.length > 0) {

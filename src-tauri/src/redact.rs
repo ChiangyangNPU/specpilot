@@ -1,19 +1,34 @@
 //! 脱敏层：所有落盘 sink（日志、事件入库、工具输出、命令输出）共用。
 //! 原则：宁可多遮，不可漏出凭证原值。
+//!
+//! @author chiangyang
 
 use std::sync::OnceLock;
 
 use regex::Regex;
 
+/// 脱敏正则集合（一次性编译，经 `patterns` 惰性初始化后全局复用）。
+///
+/// @author chiangyang
 struct Patterns {
+    /// Anthropic 密钥：`sk-ant-` 前缀 + 至少 8 位字母数字 / `_` / `-`。
     anthropic: Regex,
+    /// GitHub 令牌：`ghp_` / `gho_` / `ghu_` / `ghs_` / `ghr_` 前缀 + 至少 8 位字母数字。
     github: Regex,
+    /// HTTP `Bearer <token>`（大小写不敏感；token 由字母数字与 `.` `_` `-` 组成）。
     bearer: Regex,
+    /// 键值对：键名含 `API_KEY` / `APIKEY` / `TOKEN` / `SECRET` / `PASSWORD` / `PASSWD` 之一（大小写不敏感），
+    /// 后接 `=` 或 `:`，值到首个空白或引号为止。
     kv: Regex,
+    /// URL 里的 userinfo：`scheme://user:pass@` 中的用户信息段。
     userinfo: Regex,
 }
 
+/// 取全局唯一的脱敏正则集合；首次调用时编译。
+///
+/// @author chiangyang
 fn patterns() -> &'static Patterns {
+    // 放在函数内静态量里：正则只在首次调用时编译一次，之后零成本复用
     static P: OnceLock<Patterns> = OnceLock::new();
     P.get_or_init(|| Patterns {
         anthropic: Regex::new(r"sk-ant-[A-Za-z0-9_\-]{8,}").unwrap(),
@@ -28,8 +43,11 @@ fn patterns() -> &'static Patterns {
 }
 
 /// 对任意文本做脱敏，返回替换后的新字符串。
+///
+/// @author chiangyang
 pub fn redact(input: &str) -> String {
     let p = patterns();
+    // 替换串里的 `${1}` 回引捕获组：键名 / scheme 前缀原样保留，只把值换成 ***
     let s = p.anthropic.replace_all(input, "sk-ant-***");
     let s = p.github.replace_all(&s, "ghp_***");
     let s = p.bearer.replace_all(&s, "Bearer ***");

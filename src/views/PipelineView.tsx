@@ -1,3 +1,9 @@
+/**
+ * 流水线视图：发起运行并展示运行头信息、按 `uiGroup` 聚合的阶段条、待人工处理面板
+ * （澄清 / 检查点 / 熔断 / 中断 / 需关注）、实时输出流以及门禁与命令结果。
+ *
+ * @author chiangyang
+ */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "../i18n";
@@ -12,6 +18,7 @@ import {
 } from "../stores/runs-store";
 import type { AgentEvent } from "../lib/types";
 
+/** 运行状态到 i18n 键的映射；未登记的状态直接显示原始字符串。 @author chiangyang */
 const STATUS_KEY: Record<string, string> = {
   queued: "pipeline.status.queued",
   running: "pipeline.status.running",
@@ -24,11 +31,20 @@ const STATUS_KEY: Record<string, string> = {
   failed: "pipeline.status.failed",
 };
 
+/**
+ * 把运行状态映射为本地化文案。
+ *
+ * @param status 后端返回的运行状态字符串
+ * @returns 对应的 i18n 文案；未登记的状态原样返回
+ *
+ * @author chiangyang
+ */
 function statusLabel(status: string): string {
   const key = STATUS_KEY[status];
   return key ? t(key as Parameters<typeof t>[0]) : status;
 }
 
+/** 阶段状态对应的图标字符；阶段条分组节点取该组首阶段的状态查表。 @author chiangyang */
 const STAGE_ICON: Record<string, string> = {
   pending: "○",
   executing: "●",
@@ -38,7 +54,15 @@ const STAGE_ICON: Record<string, string> = {
   skipped: "⏭",
 };
 
-/** 按 uiGroup 聚合阶段（保留首次出现的顺序）。 */
+/**
+ * 按 uiGroup 聚合阶段（保留首次出现的顺序）。
+ * 阶段条上每组渲染为一个节点，节点名取该组首阶段的名称。
+ *
+ * @param stages 运行的全部阶段
+ * @returns 分组列表，每组包含组名与该组下的阶段
+ *
+ * @author chiangyang
+ */
 function groupStages(stages: RunStage[]): { group: string; stages: RunStage[] }[] {
   const order: string[] = [];
   const map = new Map<string, RunStage[]>();
@@ -52,16 +76,23 @@ function groupStages(stages: RunStage[]): { group: string; stages: RunStage[] }[
   return order.map((group) => ({ group, stages: map.get(group)! }));
 }
 
-/** 订阅流水线相关事件（只订阅一次）。 */
+/**
+ * 订阅流水线相关事件（只订阅一次）。
+ * 由工作台挂载时调用，后端推送统一写入 `useRunsStore`，视图只从 store 读取。
+ *
+ * @author chiangyang
+ */
 export function useRunEvents() {
   useEffect(() => {
     const unlisteners: (() => void)[] = [];
+    /** 依次注册各事件监听并收集取消函数；非 Tauri 环境（无 IPC）时静默跳过。 @author chiangyang */
     const setup = async () => {
       try {
         unlisteners.push(
           await listen<{ run: RunInfo }>("run://updated", (e) => {
             const store = useRunsStore.getState();
             store.applyRunUpdated(e.payload.run);
+            // 进入等待检查点 / 熔断时门禁与命令明细已变，而 updated 只带运行信息，需重拉详情
             if (e.payload.run.status === "waiting_checkpoint" || e.payload.run.status === "tripped") {
               void store.refreshDetail(e.payload.run.id);
             }
@@ -82,6 +113,7 @@ export function useRunEvents() {
             useRunsStore.getState().applyClarify(e.payload);
           }),
         );
+        // 门禁 / 命令事件不带完整数据，直接重拉当前运行详情
         unlisteners.push(
           await listen("gate://result", () => {
             const s = useRunsStore.getState();
@@ -103,6 +135,14 @@ export function useRunEvents() {
   }, []);
 }
 
+/**
+ * 澄清卡片：列出本轮澄清问题并提交回答，提交后由 store 关闭卡片。
+ *
+ * @param runId 所属运行 id
+ * @param payload 澄清载荷（问题列表、当前轮次与上限）
+ *
+ * @author chiangyang
+ */
 function ClarifyCard({ runId, payload }: { runId: string; payload: ClarifyPayload }) {
   const [answer, setAnswer] = useState("");
   const { answerClarification } = useRunsStore();
@@ -132,12 +172,23 @@ function ClarifyCard({ runId, payload }: { runId: string; payload: ClarifyPayloa
   );
 }
 
+/**
+ * 检查点面板：展示各产物文档摘要（可复制；标题 8 字以内视为主文档默认展开）、被 BLOCKED 的用例，
+ * 以及可用动作（确认 / 接受阻塞 / 各类驳回，驳回类动作共用一段意见文本）。
+ *
+ * @param runId 所属运行 id
+ * @param payload 检查点载荷
+ *
+ * @author chiangyang
+ */
 function CheckpointPanel({ runId, payload }: { runId: string; payload: CheckpointPayload }) {
   const [text, setText] = useState("");
   const { resolveCheckpoint } = useRunsStore();
+  // 动作按 kind 分三类：确认走主按钮，接受阻塞单独一个，驳回类共用同一段意见文本
   const confirmAction = payload.actions.find((a) => a.kind === "confirm");
   const rejectActions = payload.actions.filter((a) => a.kind === "reject");
   const acceptAction = payload.actions.find((a) => a.kind === "accept_blocked");
+  /** 以指定驳回动作提交检查点，附上意见文本（去首尾空白）。 @author chiangyang */
   const handleReject = (id: string) => {
     void resolveCheckpoint(runId, id, text.trim());
   };
@@ -219,6 +270,13 @@ function CheckpointPanel({ runId, payload }: { runId: string; payload: Checkpoin
   );
 }
 
+/**
+ * 熔断面板：列出失败阶段及运行至今的轮次统计，用户填写新指引后清零轮次继续运行。
+ *
+ * @param run 当前运行信息
+ *
+ * @author chiangyang
+ */
 function BreakerPanel({ run }: { run: RunInfo }) {
   const [guidance, setGuidance] = useState("");
   const { resetBreaker } = useRunsStore();
@@ -250,9 +308,15 @@ function BreakerPanel({ run }: { run: RunInfo }) {
   );
 }
 
+/**
+ * 实时输出流：把 store 中累积的 agent 事件拼成纯文本并自动贴底。
+ *
+ * @author chiangyang
+ */
 function LiveStream() {
   const { liveEvents } = useRunsStore();
   const ref = useRef<HTMLDivElement | null>(null);
+  // 正文增量按原样拼接；工具调用起止与错误各占一行，便于在一块文本里阅读
   const text = useMemo(() => {
     return liveEvents
       .map(({ event }) => {
@@ -264,6 +328,7 @@ function LiveStream() {
       })
       .join("");
   }, [liveEvents]);
+  // 文本变化后滚到底部，流式输出时持续跟随
   useEffect(() => {
     ref.current?.scrollTo({ top: ref.current.scrollHeight });
   }, [text]);
@@ -274,6 +339,11 @@ function LiveStream() {
   );
 }
 
+/**
+ * 流水线视图组件：顶部为发起区（需求、流水线、Agent、是否使用 worktree），下方按运行状态渲染对应面板。
+ *
+ * @author chiangyang
+ */
 export default function PipelineView() {
   const { current, agents } = useAppStore();
   const {
@@ -298,6 +368,7 @@ export default function PipelineView() {
   const [pipelineId, setPipelineId] = useState("specpilot");
   const [useWorktree, setUseWorktree] = useState(false);
 
+  // 下拉只列已启用且校验通过的流水线；请求失败时保留上次列表
   useEffect(() => {
     call<{ id: string; name: string; enabled: boolean; valid: boolean; builtin: boolean }[]>(
       "list_pipelines",
@@ -315,6 +386,11 @@ export default function PipelineView() {
 
   const grouped = useMemo(() => (currentRun ? groupStages(currentRun.stages) : []), [currentRun]);
 
+  /**
+   * 发起运行：提交前先清空输入框，避免等待期间重复提交；启动后刷新运行列表。
+   *
+   * @author chiangyang
+   */
   const onStart = async () => {
     if (!current || !requirement.trim()) return;
     const req = requirement.trim();
@@ -387,6 +463,7 @@ export default function PipelineView() {
 
             <div className="stage-bar">
               {grouped.map(({ group, stages }) => {
+                // 分组节点状态由成员阶段聚合：任一失败即失败，全部通过 / 跳过才算通过
                 const active = stages.some((s) => s.stageId === currentRun.currentStageId);
                 const passed = stages.every((s) => s.status === "passed" || s.status === "skipped");
                 const failed = stages.some((s) => s.status === "failed");

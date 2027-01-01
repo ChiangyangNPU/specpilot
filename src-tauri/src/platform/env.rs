@@ -1,7 +1,11 @@
 //! 子进程环境变量策略（EnvPolicy）：白名单透传 + 按 Agent 放行凭证，避免无关凭证泄漏。
 //! 保留代理与编码相关变量（评审 P1-5）：代理用户与中文环境不能被剥坏。
+//!
+//! @author chiangyang
 
 /// 通用白名单（名称匹配大小写不敏感）。
+///
+/// @author chiangyang
 const COMMON_VARS: &[&str] = &[
     "PATH",
     "HOME",
@@ -23,8 +27,14 @@ const COMMON_VARS: &[&str] = &[
     "NO_PROXY",
 ];
 
+/// 通用前缀白名单（locale 变量 `LC_*`，名称匹配大小写不敏感）。
+///
+/// @author chiangyang
 const COMMON_PREFIXES: &[&str] = &["LC_"];
 
+/// Claude Code 专用凭证与环境变量（仅在 `agent_id` 为 `claude` 时放行）。
+///
+/// @author chiangyang
 const CLAUDE_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -32,6 +42,9 @@ const CLAUDE_VARS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
 ];
 
+/// Codex 专用凭证与环境变量（仅在 `agent_id` 为 `codex` 时放行）。
+///
+/// @author chiangyang
 const CODEX_VARS: &[&str] = &[
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
@@ -40,13 +53,21 @@ const CODEX_VARS: &[&str] = &[
 ];
 
 /// DeepSeek Harness（dsh）：API 密钥与 home 目录（`DSH_HOME`，默认 `~/.dsh`）。
+///
+/// @author chiangyang
 const DEEPSEEK_VARS: &[&str] = &["DEEPSEEK_API_KEY", "DSH_HOME"];
 
+/// 判断变量名是否命中给定列表（大小写不敏感）。
+///
+/// @author chiangyang
 fn matches_list(name: &str, list: &[&str]) -> bool {
     list.iter()
         .any(|allowed| allowed.eq_ignore_ascii_case(name))
 }
 
+/// 判断某个环境变量是否允许透传给指定 Agent：通用白名单 + 前缀 + 该 Agent 的专用凭证。
+///
+/// @author chiangyang
 fn allowed(name: &str, agent_id: &str) -> bool {
     if matches_list(name, COMMON_VARS) {
         return true;
@@ -68,6 +89,8 @@ fn allowed(name: &str, agent_id: &str) -> bool {
 /// GUI 启动的进程 PATH 往往只有 `/usr/bin:/bin:/usr/sbin:/sbin`，
 /// 导致 npm 安装的 node 脚本（如 codex 的 `#!/usr/bin/env node`）或 homebrew 工具找不到。
 /// 这里在保留原 PATH 顺序的前提下，补齐常见工具目录。
+///
+/// @author chiangyang
 fn extra_path_dirs() -> Vec<std::path::PathBuf> {
     use std::path::PathBuf;
     let mut dirs: Vec<PathBuf> = vec![
@@ -99,6 +122,8 @@ fn extra_path_dirs() -> Vec<std::path::PathBuf> {
 }
 
 /// 在 PATH 末尾补齐缺失的常见工具目录（已存在的目录不重复添加）。
+///
+/// @author chiangyang
 pub fn augmented_path(current: &str) -> String {
     let mut parts: Vec<String> = std::env::split_paths(current)
         .map(|p| p.to_string_lossy().to_string())
@@ -119,6 +144,8 @@ pub fn augmented_path(current: &str) -> String {
 }
 
 /// 把结果里的 PATH 替换为补齐后的 PATH；若原本没有 PATH 则补一条。
+///
+/// @author chiangyang
 fn apply_path_policy(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     let mut found = false;
     for (k, v) in env.iter_mut() {
@@ -139,6 +166,8 @@ fn apply_path_policy(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
 }
 
 /// 为指定 Agent 构造子进程环境：保留白名单 + 该 Agent 的凭证变量，其余丢弃。
+///
+/// @author chiangyang
 pub fn build_agent_env(agent_id: &str, source: &[(String, String)]) -> Vec<(String, String)> {
     let filtered: Vec<(String, String)> = source
         .iter()
@@ -149,6 +178,8 @@ pub fn build_agent_env(agent_id: &str, source: &[(String, String)]) -> Vec<(Stri
 }
 
 /// 普通命令/终端/ git 子进程的环境：仅通用白名单，不带任何 Agent 凭证。
+///
+/// @author chiangyang
 pub fn build_base_env(source: &[(String, String)]) -> Vec<(String, String)> {
     let filtered: Vec<(String, String)> = source
         .iter()
@@ -159,6 +190,8 @@ pub fn build_base_env(source: &[(String, String)]) -> Vec<(String, String)> {
 }
 
 /// 从当前进程环境收集为 `(name, value)` 列表（便于测试替换）。
+///
+/// @author chiangyang
 pub fn current_env() -> Vec<(String, String)> {
     std::env::vars().collect()
 }

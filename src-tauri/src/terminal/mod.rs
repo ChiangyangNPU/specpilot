@@ -1,4 +1,6 @@
 //! 内置终端：portable-pty 封装（读取线程 + 写入句柄 + resize + 清理）。
+//!
+//! @author chiangyang
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -6,13 +8,22 @@ use std::sync::{Arc, Mutex};
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
+/// 一个已启动的 PTY 终端会话句柄（可在多个线程间共享）。
+///
+/// @author chiangyang
 pub struct TerminalSession {
+    /// PTY 主端，用于调整终端尺寸等。
     pub master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    /// 写入端，向终端输入字节。
     pub writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// 终端子进程句柄。
     pub child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
 }
 
 impl TerminalSession {
+    /// 向终端写入输入数据并刷新。
+    ///
+    /// @author chiangyang
     pub fn write(&self, data: &[u8]) -> Result<(), String> {
         let mut w = self.writer.lock().map_err(|_| "writer lock".to_string())?;
         w.write_all(data).map_err(|e| e.to_string())?;
@@ -20,6 +31,9 @@ impl TerminalSession {
         Ok(())
     }
 
+    /// 调整 PTY 窗口的列数与行数。
+    ///
+    /// @author chiangyang
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
         let m = self.master.lock().map_err(|_| "master lock".to_string())?;
         m.resize(PtySize {
@@ -31,6 +45,9 @@ impl TerminalSession {
         .map_err(|e| e.to_string())
     }
 
+    /// 终止终端进程：Unix 先杀整个进程组再回收子进程；其他平台仅杀直接子进程。
+    ///
+    /// @author chiangyang
     pub fn kill(&self) {
         if let Ok(mut c) = self.child.lock() {
             #[cfg(unix)]
@@ -49,12 +66,17 @@ impl TerminalSession {
         }
     }
 
+    /// 返回终端子进程的 PID；句柄锁失败或无 PID 时返回 `None`。
+    ///
+    /// @author chiangyang
     pub fn process_id(&self) -> Option<u32> {
         self.child.lock().ok().and_then(|c| c.process_id())
     }
 }
 
 /// 启动一个 pty 终端；`on_output` 在读取线程中回调（字节块）。
+///
+/// @author chiangyang
 pub fn spawn_terminal<F, G>(
     program: &str,
     args: &[String],
@@ -89,6 +111,7 @@ where
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let master = pair.master;
 
+    // 读取线程：持续消费 PTY 输出并回调，读到 EOF/出错时通知关闭
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {

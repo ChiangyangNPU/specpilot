@@ -1,4 +1,6 @@
 //! 门禁评估器 + 四道内置 GateSpec。规则编号与 02-design.md 4.5.3 对应。
+//!
+//! @author chiangyang
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,6 +15,10 @@ use crate::gate::report::{
 };
 use crate::gate::spec::*;
 
+/// 按 `docs` 相对路径读取文档并归一化换行；读不到（含文件不存在）记为 None。
+/// 结果按文件名缓存在 `cache` 中，同一次评估内每个文件只读一次。
+///
+/// @author chiangyang
 fn doc(cache: &mut HashMap<String, Option<String>>, docs: &Path, file: &str) -> Option<String> {
     cache
         .entry(file.to_string())
@@ -24,17 +30,23 @@ fn doc(cache: &mut HashMap<String, Option<String>>, docs: &Path, file: &str) -> 
         .clone()
 }
 
+/// 首列是否为矩阵行 ID（`FR-n` / `NFR-n` / `AC-x.y`）；用于跳过矩阵中的分组表头等非数据行。
+///
+/// @author chiangyang
 fn is_matrix_row_id(first: &str) -> bool {
     let re = Regex::new(r"^(?:FR-\d+|NFR-\d+|AC-\d+(?:\.\d+)?)$").unwrap();
     re.is_match(first)
 }
 
-/// 评估一道门禁。
+/// 评估一道门禁：按 `GateSpec` 中非空的规则组逐项检查并汇总问题，无问题即通过。
+/// 每个缺失的文件只报一次 `MISSING_FILE`，依赖它的后续规则直接跳过。
+///
+/// @author chiangyang
 pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
     let mut problems: Vec<Problem> = Vec::new();
     let mut cache: HashMap<String, Option<String>> = HashMap::new();
 
-    // 1) 必需文件
+    // 1) 必需文件（G1-1 / G2-1 / G3-1 / GF-1）
     for f in &spec.required_files {
         if doc(&mut cache, &ctx.docs, f).is_none() {
             problems.push(Problem::new(
@@ -47,6 +59,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
 
     // 2) 必需章节（二级及以上标题含关键词）
     for rule in &spec.required_headings {
+        // 文件缺失则跳过：属必需文件时 1) 已报过 MISSING_FILE，不重复报
         let Some(text) = doc(&mut cache, &ctx.docs, &rule.file) else {
             continue;
         };
@@ -77,6 +90,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
             if !re.is_match(first) {
                 continue;
             }
+            // 列数不足 `min_cols` 也按末列缺失报（此时末格只是别的列），与末列为空一并判定
             let last = cells.last().map(|s| s.trim()).unwrap_or("");
             if cells.len() < rule.min_cols || last.is_empty() {
                 problems.push(Problem::new(
@@ -94,6 +108,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
             let Some(text) = doc(&mut cache, &ctx.docs, &rule.file) else {
                 continue;
             };
+            // 按固定标题级别锚定子节，避免把相邻子节（如 7.1 待确认表）的数据行算进来
             let sec = extract_section(&text, &rule.keyword, Some(rule.level));
             if !section_has_data_rows(&sec) {
                 problems.push(Problem::new(
@@ -121,6 +136,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
         }
         if rule.srs_ids_from_first_column {
             if let Some(srs) = doc(&mut cache, &ctx.docs, "01-srs.md") {
+                // SRS 全部需求编号与该节表格首列按整格相等逐一比对，缺一个报一条
                 let first_cols: Vec<String> = table_rows(&sec)
                     .into_iter()
                     .filter_map(|r| r.into_iter().next())
@@ -173,15 +189,18 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
                 ));
             } else {
                 let rows = table_rows(&sec);
+                // 显式缺口行先在此收集，供下方 G3-5 去重（同一行只报一次）
                 let mut gaps: Vec<String> = Vec::new();
 
                 // G3-4 缺口行
                 for r in &rows {
                     let first = r.first().map(|s| s.trim()).unwrap_or("");
+                    // 只看 ID 行；分组表头（如「验收标准编号」）不是数据行
                     if !is_matrix_row_id(first) {
                         continue;
                     }
                     let joined = r.join(" | ");
+                    // 整行任一列出现「—」/ ❌ / 「缺口」即视为缺口行
                     if joined.contains('—') || joined.contains('❌') || joined.contains("缺口")
                     {
                         gaps.push(first.to_string());
@@ -207,6 +226,8 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
                                     cov.matrix_file.clone(),
                                 )),
                                 Some(r) => {
+                                    // 行存在也查内容：用例列为空或为「—」、覆盖列含 ❌ 均算未覆盖；
+                                    // 已按 G3-4 报过 COVERAGE_GAP 的行不重复报
                                     let use_col = r.get(1).map(|s| s.trim()).unwrap_or("");
                                     let cover_col = r.get(2).map(|s| s.trim()).unwrap_or("");
                                     if (use_col.is_empty()
@@ -228,6 +249,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
                     // G3-6 AC 级覆盖
                     if cov.check_ac {
                         for id in acceptance_ids(&srs) {
+                            // AC 行只要求存在，不查内容
                             let exists = rows
                                 .iter()
                                 .any(|r| r.first().map(|s| s.trim()) == Some(id.as_str()));
@@ -248,6 +270,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
                     for r in table_rows(&list_sec) {
                         let first = r.first().map(|s| s.trim()).unwrap_or("");
                         if first.starts_with("TC-") {
+                            // 末列即失效检测点（断言），为空说明断言强度不足
                             let last = r.last().map(|s| s.trim()).unwrap_or("");
                             if last.is_empty() {
                                 problems.push(Problem::new(
@@ -266,6 +289,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
                         let names = interface_names(&design, &iface.design_heading);
                         let list_sec = extract_section(&tc, "用例清单", None);
                         for name in names {
+                            // 整词匹配（`\b` 词边界），避免 `add` 命中 `add_item`
                             let re = Regex::new(&format!(r"\b{}\b", regex::escape(&name))).unwrap();
                             if !re.is_match(&list_sec) {
                                 problems.push(Problem::new(
@@ -294,6 +318,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
                         rep.file.clone(),
                     )),
                     Some(c) => {
+                        // 否定标记优先：含任一否定标记即不通过，即便同时出现「可交付」
                         let negative = conclusion_negative_marker(c);
                         let positive = conclusion_positive(c);
                         if negative.is_some() || !positive {
@@ -315,6 +340,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
                     .as_deref()
                     .map(|c| conclusion_positive(c) && conclusion_negative_marker(c).is_none())
                     .unwrap_or(false);
+                // 失败数取「结果表」与「概要行」的较大值：任一处记有失败，就不能给出肯定结论
                 let failed = parsed
                     .failed
                     .max(summary.as_ref().map(|s| s.failed).unwrap_or(0));
@@ -325,6 +351,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
                         rep.file.clone(),
                     ));
                 } else if let Some(s) = &summary {
+                    // 结论为肯定时，概要的三个数字还须与结果表逐项一致
                     if conclusion_ok
                         && (s.total != parsed.total
                             || s.passed != parsed.passed
@@ -359,6 +386,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
             // GF-9 README
             if rep.readme_if_from_scratch {
                 if let Some(dev) = doc(&mut cache, &ctx.docs, "05-dev-doc.md") {
+                    // 开发文档标明工程类型为「从零新建」时，才要求项目根存在 README.md
                     if dev.contains("从零新建") && !ctx.root.join("README.md").exists() {
                         problems.push(Problem::new("README_MISSING", json!({}), rep.file.clone()));
                     }
@@ -403,6 +431,8 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
 }
 
 /// BLOCKED 处置列判定：文档契约前缀（与写回器共用）或补跑结果（✅ / ❌）。
+///
+/// @author chiangyang
 pub fn blocked_handled(disposition: &str) -> bool {
     let d = disposition.trim();
     if d.is_empty() {
@@ -415,6 +445,8 @@ pub fn blocked_handled(disposition: &str) -> bool {
 }
 
 /// gate 1（SRS 完整性）。
+///
+/// @author chiangyang
 pub fn gate1_spec() -> GateSpec {
     GateSpec {
         id: "gate1".into(),
@@ -458,6 +490,8 @@ pub fn gate1_spec() -> GateSpec {
 }
 
 /// gate 2（设计覆盖）。
+///
+/// @author chiangyang
 pub fn gate2_spec() -> GateSpec {
     GateSpec {
         id: "gate2".into(),
@@ -473,6 +507,8 @@ pub fn gate2_spec() -> GateSpec {
 }
 
 /// gate 3（编码前一致性；v1 只有完整级）。
+///
+/// @author chiangyang
 pub fn gate3_spec() -> GateSpec {
     GateSpec {
         id: "gate3".into(),
@@ -498,12 +534,16 @@ pub fn gate3_spec() -> GateSpec {
 }
 
 /// 按名称取内置门禁规格（流水线定义中的 gate preset）。
+/// 可选值：`gate1` / `gate2` / `gate3` / `gate_final` / `constitution` / `tasks_check`；其余返回 None。
+///
+/// @author chiangyang
 pub fn spec_for_preset(preset: &str) -> Option<GateSpec> {
     match preset {
         "gate1" => Some(gate1_spec()),
         "gate2" => Some(gate2_spec()),
         "gate3" => Some(gate3_spec()),
         "gate_final" => Some(final_spec()),
+        // 以下两个 preset 规则简单，直接内联构造
         "constitution" => Some(GateSpec {
             id: "constitution".into(),
             required_files: vec!["00-constitution.md".into()],
@@ -520,6 +560,8 @@ pub fn spec_for_preset(preset: &str) -> Option<GateSpec> {
 }
 
 /// gate final（收敛核对）。
+///
+/// @author chiangyang
 pub fn final_spec() -> GateSpec {
     GateSpec {
         id: "gate_final".into(),

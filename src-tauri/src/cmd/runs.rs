@@ -1,5 +1,10 @@
 //! 流水线运行控制 commands：start_run / list_runs / get_run / cancel_run /
 //! answer_clarification / resolve_checkpoint / reset_breaker / list_gate_results / list_command_runs。
+//! 另含 resume_run / resolve_attention / rollback_run / cleanup_worktree /
+//! read_command_output / read_agent_log。
+//! 运行中的状态机由 `pipeline::actor` 的后台任务驱动，本层只做参数校验、落库与命令转发。
+//!
+//! @author chiangyang
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,22 +24,39 @@ use crate::pipeline::validate::validate;
 use crate::platform::cli_find::{cli_name, find_cli};
 use crate::store::{now_ms, GateResultRow, RunRow};
 
+/// `start_run` 请求体（前端 JSON 为 camelCase）。
+///
+/// @author chiangyang
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartRunRequest {
+    /// 目标项目 id；项目须已登记且目录存在。
     pub project_id: i64,
+    /// 需求原文（注入各阶段 prompt），不能全为空白。
     pub requirement: String,
+    /// 流水线 id：`specpilot` 为内置定义，其余对应数据目录 `pipelines/<id>.toml`。
     pub pipeline_id: String,
+    /// Agent id：`claude` / `codex` / `deepseek`。
     pub agent_id: String,
+    /// 模型名；`None` 表示不覆盖，沿用 CLI 默认模型。
     pub model: Option<String>,
+    /// 权限模式：`workspace_auto` / `full_auto`。
     pub permission: String,
+    /// 是否为本次运行创建独立 git worktree（缺省 `false`；要求项目是 git 仓库）。
     #[serde(default)]
     pub use_worktree: bool,
+    /// 运行标题；为空时取需求前 24 个字符。
     pub title: Option<String>,
+    /// 沙箱不可用时是否确认继续（缺省 `false`）；后端目前只接收、未消费该字段。
     #[serde(default)]
     pub confirm_sandbox_unavailable: bool,
 }
 
+/// 按 id 加载流水线定义并做静态校验：`specpilot` 取编译期内置 TOML，其余读数据目录
+/// `pipelines/<id>.toml`。文件缺失返回 `PIPELINE_NOT_FOUND`；解析或校验失败返回
+/// `PIPELINE_INVALID`，`details.errors` 带全部错误。
+///
+/// @author chiangyang
 fn load_def_for(state: &AppState, pipeline_id: &str) -> AppResult<PipelineDefinition> {
     let content = if pipeline_id == "specpilot" {
         None
@@ -72,10 +94,17 @@ fn load_def_for(state: &AppState, pipeline_id: &str) -> AppResult<PipelineDefini
     }
 }
 
+/// 从运行行的 `state_json` 反序列化运行状态；内容不可解析时返回 `None`。
+///
+/// @author chiangyang
 fn state_from_row(row: &RunRow) -> Option<RunState> {
     serde_json::from_str::<RunState>(&row.state_json).ok()
 }
 
+/// 构造返回给前端的 run JSON：以 `run_payload` 的阶段结构为底，补上行字段
+/// （需求、标题、agent、模型、权限、创建 / 更新时间）；时间戳为 Unix 毫秒。
+///
+/// @author chiangyang
 fn run_value(def: &PipelineDefinition, row: &RunRow) -> Value {
     match state_from_row(row) {
         Some(st) => {
@@ -91,6 +120,7 @@ fn run_value(def: &PipelineDefinition, row: &RunRow) -> Value {
             }
             v
         }
+        // state_json 不可解析（旧版本或损坏数据）时降级为最小摘要，保证列表 / 详情仍可打开
         None => json!({
             "id": row.id, "status": row.status, "title": row.title,
             "requirement": row.requirement, "agentId": row.agent_id,
@@ -99,6 +129,10 @@ fn run_value(def: &PipelineDefinition, row: &RunRow) -> Value {
     }
 }
 
+/// 门禁结果行 → 前端 JSON；`problems` 由 `problems_json` 反序列化，失败时为空数组。
+/// `skipped` 为跳过原因码（未跳过时为 `null`），时间戳与 `durationMs` 为 Unix 毫秒。
+///
+/// @author chiangyang
 fn gate_value(r: &GateResultRow) -> Value {
     let problems: Value = serde_json::from_str(&r.problems_json).unwrap_or(json!([]));
     json!({
@@ -108,6 +142,10 @@ fn gate_value(r: &GateResultRow) -> Value {
     })
 }
 
+/// 命令执行记录行 → 前端 JSON；`startedAt` / `finishedAt` 为 Unix 毫秒，`durationMs` 为耗时毫秒，
+/// 未结束或未执行时相应字段为 `null`，`skipped` 为跳过原因码。
+///
+/// @author chiangyang
 fn command_value(r: &crate::store::CommandRunRow) -> Value {
     json!({
         "id": r.id, "runId": r.run_id, "stageId": r.stage_id, "command": r.command,
@@ -117,6 +155,12 @@ fn command_value(r: &crate::store::CommandRunRow) -> Value {
     })
 }
 
+/// 创建并启动一次流水线运行，返回 `{runId}`（形如 `r-YYYYMMDD-xxxxxxxx`）。
+/// 依次校验需求 / agent / 项目目录 / 流水线（含是否被禁用），快照当前 skill 目录做版本锁定，
+/// 落库为 `queued` 后在后台任务中启动 actor；并发达到上限时保持 `queued` 轮询等待。
+/// 任一前置校验失败返回对应错误码，不会写入运行记录。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn start_run(
     req: StartRunRequest,
@@ -310,6 +354,10 @@ pub fn start_run(
     Ok(json!({ "runId": run_id }))
 }
 
+/// 列出项目下全部运行的摘要（`run_value` 结构）；流水线定义已失效的运行降级为
+/// 只含 id / 状态 / 标题 / 需求的最小对象，不因单个定义损坏导致整表失败。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn list_runs(project_id: i64, state: State<'_, AppState>) -> AppResult<Vec<Value>> {
     let rows = {
@@ -331,6 +379,10 @@ pub fn list_runs(project_id: i64, state: State<'_, AppState>) -> AppResult<Vec<V
         .collect())
 }
 
+/// 运行详情：`{run, gateResults, commands, events}`，`events` 的 `payload` 已反序列化为 JSON。
+/// 运行不存在返回 `RUN_NOT_FOUND`；其流水线定义无法加载时返回对应错误码。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn get_run(run_id: String, state: State<'_, AppState>) -> AppResult<Value> {
     let row = {
@@ -367,6 +419,9 @@ pub fn get_run(run_id: String, state: State<'_, AppState>) -> AppResult<Value> {
     }))
 }
 
+/// 列出某次运行的门禁结果（`gate_value` 结构），按记录 id 升序。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn list_gate_results(run_id: String, state: State<'_, AppState>) -> AppResult<Vec<Value>> {
     let store = state
@@ -377,6 +432,9 @@ pub fn list_gate_results(run_id: String, state: State<'_, AppState>) -> AppResul
     Ok(rows.iter().map(gate_value).collect())
 }
 
+/// 列出某次运行的命令执行记录（`command_value` 结构，含完整输出 `output`）。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn list_command_runs(run_id: String, state: State<'_, AppState>) -> AppResult<Vec<Value>> {
     let store = state
@@ -387,6 +445,10 @@ pub fn list_command_runs(run_id: String, state: State<'_, AppState>) -> AppResul
     Ok(rows.iter().map(command_value).collect())
 }
 
+/// 向活跃运行的 actor 发送控制命令。运行未激活（不在 `active_runs` 表中，通常已结束）
+/// 或通道已关闭均返回 `RUN_STATE_INVALID`。
+///
+/// @author chiangyang
 fn send_cmd(state: &State<'_, AppState>, run_id: &str, cmd: RunCommand) -> AppResult<()> {
     let map = state
         .active_runs
@@ -402,11 +464,17 @@ fn send_cmd(state: &State<'_, AppState>, run_id: &str, cmd: RunCommand) -> AppRe
         .map_err(|_| AppError::new(ErrorCode::RunStateInvalid, "run channel closed"))
 }
 
+/// 请求取消运行（`RunCommand::Cancel`，由 actor 完成终态落库）。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn cancel_run(run_id: String, state: State<'_, AppState>) -> AppResult<()> {
     send_cmd(&state, &run_id, RunCommand::Cancel)
 }
 
+/// 回答澄清问题：`text` 作为反馈重入当前阶段；回答全为空白返回 `VALIDATION_FAILED`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn answer_clarification(
     run_id: String,
@@ -422,6 +490,10 @@ pub fn answer_clarification(
     send_cmd(&state, &run_id, RunCommand::Answer(text))
 }
 
+/// 处理人工检查点：`action_id` 为 `confirm` / `accept` / `accept_blocked` 或打回目标阶段 id，
+/// `text` 为随动作提交的说明。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn resolve_checkpoint(
     run_id: String,
@@ -432,6 +504,11 @@ pub fn resolve_checkpoint(
     send_cmd(&state, &run_id, RunCommand::Checkpoint { action_id, text })
 }
 
+/// 恢复 `interrupted` 状态的运行：重建 actor 上下文（新的会话表与命令通道）后在后台续跑。
+/// 续跑直接在项目根目录执行，不重建原运行的 worktree。运行不存在返回 `RUN_NOT_FOUND`；
+/// 非中断态或已在 `active_runs` 中返回 `RUN_STATE_INVALID`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn resume_run(run_id: String, app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let row = {
@@ -513,6 +590,10 @@ pub fn resume_run(run_id: String, app: AppHandle, state: State<'_, AppState>) ->
     Ok(())
 }
 
+/// 需人工介入时的处置：`action` 为 `retry_stage` / `treat_as_clarification` / `treat_as_done` /
+/// `skip_gate`，`text` 为可选说明。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn resolve_attention(
     run_id: String,
@@ -523,6 +604,9 @@ pub fn resolve_attention(
     send_cmd(&state, &run_id, RunCommand::Attention { action, text })
 }
 
+/// 熔断后重置断路器并携带用户新指引 `guidance`；指引全为空白返回 `VALIDATION_FAILED`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn reset_breaker(
     run_id: String,
@@ -539,6 +623,9 @@ pub fn reset_breaker(
 }
 
 /// 文本分片：从 `offset`（字符偏移）起切 `max_chars` 个字符；返回 (chunk, eof)。
+/// 按字符而非字节切分，避免把多字节 UTF-8 字符截成乱码。
+///
+/// @author chiangyang
 pub fn slice_chunk(text: &str, offset: usize, max_chars: usize) -> (String, bool) {
     let chars: Vec<char> = text.chars().collect();
     if offset >= chars.len() {
@@ -548,11 +635,18 @@ pub fn slice_chunk(text: &str, offset: usize, max_chars: usize) -> (String, bool
     (chars[offset..end].iter().collect(), end >= chars.len())
 }
 
+/// 回滚到指定阶段（`RunCommand::Rollback`），其后所有阶段的状态被清空。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn rollback_run(run_id: String, stage_id: String, state: State<'_, AppState>) -> AppResult<()> {
     send_cmd(&state, &run_id, RunCommand::Rollback(stage_id))
 }
 
+/// 清理某次运行的 worktree 目录（存在才删除）；`delete_branch` 为真时再删除其
+/// `workbench/<run_id>` 分支。运行或所属项目不存在返回相应错误码。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn cleanup_worktree(
     run_id: String,
@@ -595,6 +689,10 @@ pub fn cleanup_worktree(
     Ok(())
 }
 
+/// 分片读取命令执行输出：`offset` 为字符偏移，每片最多 4000 字符，返回 `{chunk, eof}`。
+/// 记录不存在返回 `LOG_NOT_FOUND`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn read_command_output(
     command_id: i64,
@@ -618,6 +716,10 @@ pub fn read_command_output(
     Ok(json!({"chunk": chunk, "eof": eof}))
 }
 
+/// 分片读取 agent 进程日志（数据目录 `logs/<process_run_id>.log`）；分片规则同
+/// `read_command_output`。日志文件不存在或不可读返回 `LOG_NOT_FOUND`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn read_agent_log(
     process_run_id: String,

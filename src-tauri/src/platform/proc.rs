@@ -2,6 +2,8 @@
 //! - `spawn_tree`：统一以新进程组（Unix）或 Job Object（Windows）启动并返回 `TreeChild`
 //! - `terminate_tree`：Unix 先 `SIGTERM` 等宽限期再 `SIGKILL` 进程组；Windows 终止 Job
 //! - `run_shell`：带超时的 shell 命令执行（超时杀进程树并返回错误）
+//!
+//! @author chiangyang
 
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
@@ -15,13 +17,19 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessGroup;
 
 /// Windows：子进程不分配控制台窗口。GUI 进程启动 cmd / node / git 等控制台程序时默认会弹出黑窗。
+///
+/// @author chiangyang
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 包装后的子进程（Unix 进程组 / Windows Job Object）。
+///
+/// @author chiangyang
 pub type TreeChild = Box<dyn ChildWrapper>;
 
 /// 隐藏子进程的控制台窗口（Windows 设置 `CREATE_NO_WINDOW`；其他平台原样返回）。
+///
+/// @author chiangyang
 #[cfg(windows)]
 pub fn without_console(mut cmd: std::process::Command) -> std::process::Command {
     use std::os::windows::process::CommandExt;
@@ -29,12 +37,17 @@ pub fn without_console(mut cmd: std::process::Command) -> std::process::Command 
     cmd
 }
 
+/// 非 Windows 平台原样返回命令（无需隐藏控制台窗口）。
+///
+/// @author chiangyang
 #[cfg(not(windows))]
 pub fn without_console(cmd: std::process::Command) -> std::process::Command {
     cmd
 }
 
 /// 以进程树方式启动子进程（stdin/stdout/stderr 均为 piped）。
+///
+/// @author chiangyang
 pub fn spawn_tree(
     program: &Path,
     args: &[String],
@@ -54,6 +67,7 @@ pub fn spawn_tree(
         #[cfg(windows)]
         c.creation_flags(CREATE_NO_WINDOW);
     });
+    // 进程树隔离：Unix 让子进程成为新进程组组长，Windows 放入 Job Object
     #[cfg(unix)]
     {
         command.wrap(ProcessGroup::leader());
@@ -68,6 +82,8 @@ pub fn spawn_tree(
 
 /// 终止整个进程树：Unix 先 SIGTERM 宽限再 SIGKILL；Windows 终止 Job Object。
 /// 总会等待并回收子进程。
+///
+/// @author chiangyang
 pub async fn terminate_tree(child: &mut TreeChild, grace: Duration) {
     #[cfg(unix)]
     {
@@ -85,6 +101,8 @@ pub async fn terminate_tree(child: &mut TreeChild, grace: Duration) {
 }
 
 /// 等待子进程退出；超时返回 `None`（调用方决定是否终止）。
+///
+/// @author chiangyang
 pub async fn wait_timeout(child: &mut TreeChild, timeout: Duration) -> Option<ExitStatus> {
     tokio::time::timeout(timeout, child.wait())
         .await
@@ -92,6 +110,9 @@ pub async fn wait_timeout(child: &mut TreeChild, timeout: Duration) -> Option<Ex
         .and_then(|r| r.ok())
 }
 
+/// 命令执行结果：退出码与捕获的 stdout/stderr 文本。
+///
+/// @author chiangyang
 #[derive(Debug)]
 pub struct CommandOutput {
     pub exit_code: i32,
@@ -100,6 +121,8 @@ pub struct CommandOutput {
 }
 
 /// 带超时的命令执行（进程树隔离）；超时/启动失败返回错误字符串，超时会杀死整个进程树。
+///
+/// @author chiangyang
 pub async fn run_command(
     program: &Path,
     args: &[String],
@@ -113,6 +136,7 @@ pub async fn run_command(
     let _ = child.stdin().take();
     let mut stdout = child.stdout().take();
     let mut stderr = child.stderr().take();
+    // 独立任务并发读取 stdout/stderr，避免管道缓冲区写满导致子进程阻塞
     let out_task = tokio::spawn(async move {
         use tokio::io::AsyncReadExt;
         let mut out = Vec::new();
@@ -148,6 +172,8 @@ pub async fn run_command(
 }
 
 /// 通过系统 shell 执行命令（Unix `sh -c` / Windows `cmd /C`），带超时与进程树清理。
+///
+/// @author chiangyang
 pub async fn run_shell(
     cmd: &str,
     cwd: &Path,

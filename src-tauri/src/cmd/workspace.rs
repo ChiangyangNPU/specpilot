@@ -1,4 +1,7 @@
 //! 工作区 commands：list_tree / read_file / write_file。
+//! 读写经 `workspace::fs_ops` 执行，越界路径 / 文件大小 / 二进制 / 换行风格均在那一层处理。
+//!
+//! @author chiangyang
 
 use std::path::{Path, PathBuf};
 
@@ -9,26 +12,45 @@ use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::workspace::fs_ops;
 
+/// 文件树条目（扁平列表，由前端按 `path` 组装成树）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileEntryDto {
+    /// 相对项目根的路径，分隔符统一为 `/`。
     pub path: String,
+    /// 是否为目录。
     pub is_dir: bool,
+    /// 文件大小（字节）；目录为 `None`。
     pub size: Option<u64>,
+    /// 修改时间，Unix 毫秒；元数据不可读时为 `None`，修改时间不可用时为 `Some(0)`。
     pub mtime_ms: Option<u64>,
 }
 
+/// 文件内容（编辑器打开时的模型）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileContentDto {
+    /// 相对项目根的路径。
     pub path: String,
+    /// 文件正文，换行已归一为 LF（保存时按 `eol` 还原）。
     pub content: String,
+    /// 原文件换行风格：`lf` / `crlf` / `mixed`；序列化失败时为 `lf`。
     pub eol: String,
+    /// 读取时的修改时间，Unix 毫秒；保存时作为乐观锁的 `expected_mtime` 原样回传。
     pub mtime_ms: u64,
+    /// 按扩展名推断的语言 id（如 `typescript` / `rust`），未知扩展名为 `plaintext`。
     pub language: String,
+    /// 是否只读打开；本命令固定传 `false`。
     pub read_only: bool,
 }
 
+/// 查项目根路径；项目不存在返回 `PROJECT_NOT_FOUND`。
+///
+/// @author chiangyang
 fn project_path(state: &State<'_, AppState>, project_id: i64) -> AppResult<String> {
     let store = state
         .store
@@ -44,12 +66,18 @@ fn project_path(state: &State<'_, AppState>, project_id: i64) -> AppResult<Strin
 }
 
 /// 文件树：尊重 .gitignore（containing git repo 或非 git 目录都可）；默认隐藏 .git 与 node_modules。
+/// `path` 相对 `root` 且用 `/` 分隔；`.git` 恒不返回，`node_modules` 仅在 `show_hidden` 为真时返回。
+/// 收集到 `max_entries` 条即停止遍历（上限作用于排序前）；最终目录在前、文件在后，各自按路径升序。
+///
+/// @author chiangyang
 pub fn list_tree_entries(
     root: &Path,
     show_hidden: bool,
     max_entries: usize,
 ) -> AppResult<Vec<FileEntryDto>> {
     let root_norm = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    // hidden(false)：不做隐藏文件过滤，改由下方手动排除 .git / node_modules（其余点文件需可见）；
+    // require_git(false)：非 git 目录也应用 .gitignore；global / exclude 关闭，只认项目内 .gitignore
     let mut builder = ignore::WalkBuilder::new(&root_norm);
     builder
         .hidden(false)
@@ -99,6 +127,10 @@ pub fn list_tree_entries(
     Ok(out)
 }
 
+/// 列出项目文件树（扁平列表，最多 20 000 条）；`show_hidden` 为假时过滤 `node_modules`。
+/// 项目不存在返回 `PROJECT_NOT_FOUND`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn list_tree(
     project_id: i64,
@@ -109,6 +141,10 @@ pub fn list_tree(
     list_tree_entries(Path::new(&path), show_hidden, 20_000)
 }
 
+/// 读取项目内文件，返回编辑器模型。`rel_path` 相对项目根；越界、超过 2 MB、二进制或非 UTF-8
+/// 文件分别返回 `PATH_OUTSIDE_PROJECT` / `FILE_TOO_LARGE` / `FILE_BINARY`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn read_file(
     project_id: i64,
@@ -130,6 +166,11 @@ pub fn read_file(
     })
 }
 
+/// 写回项目内文件，返回写入后的 `{mtimeMs}`（Unix 毫秒）。`content` 为 LF 文本，按原文件换行风格还原
+/// （新文件跟随平台）。`expected_mtime` 为打开时读到的 `mtimeMs`：与磁盘不一致返回
+/// `FILE_MODIFIED_ON_DISK`，传 `None` 跳过该检查。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn write_file(
     project_id: i64,

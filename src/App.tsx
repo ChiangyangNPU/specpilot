@@ -1,3 +1,9 @@
+/**
+ * 应用根组件：组装标题栏、错误横幅、主视图（工作台 / 欢迎页）以及设置、快捷键帮助弹层，
+ * 并在根上统一处理语言同步、深浅模式与主题预设、冷启动打点、更新前保存握手和全局快捷键。
+ *
+ * @author chiangyang
+ */
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import TitleBar from "./components/TitleBar";
@@ -12,12 +18,18 @@ import SettingsView from "./views/SettingsView";
 import WelcomeView from "./views/WelcomeView";
 import Workbench from "./views/Workbench";
 
+/**
+ * 应用根组件：有当前项目时渲染工作台，否则渲染欢迎页；设置与帮助弹层二者互斥。
+ *
+ * @author chiangyang
+ */
 export default function App() {
   const { current, settings, error, setError, refreshAgents, loadSettings } = useAppStore();
   const [showSettings, setShowSettings] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
 
   // 语言：settings.language 是持久化来源；在渲染子树前同步到 i18n 模块，切语言立即生效
+  // 放在渲染期而非 useEffect：i18n 语言是模块级变量，setLanguage 不会触发重渲染，必须赶在子树渲染前切换
   const language = normalizeLanguage(settings?.language);
   if (getLanguage() !== language) setLanguage(language);
 
@@ -31,6 +43,7 @@ export default function App() {
     const theme = settings?.appearance.theme ?? "system";
     const root = document.documentElement;
     if (theme === "system") {
+      // 只在 settings 变化时读一次 matchMedia，不监听系统主题切换
       const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
       root.setAttribute("data-theme", prefersDark ? "dark" : "light");
     } else {
@@ -48,6 +61,7 @@ export default function App() {
     const raf = requestAnimationFrame(() => {
       void call("report_ready").catch(() => undefined);
     });
+    // 清理时取消尚未触发的帧：StrictMode 开发期双挂载也只会真正上报一次
     return () => cancelAnimationFrame(raf);
   }, []);
 
@@ -56,6 +70,7 @@ export default function App() {
     const unsubscribe = subscribeUpdateEvents();
     let unlistenSave: (() => void) | undefined;
     let cancelled = false;
+    /** 注册「保存并重启」监听：逐个保存脏标签，再按是否仍有脏标签回执后端。 @author chiangyang */
     const setupSave = async () => {
       try {
         const fn = await listen("update://save-request", async () => {
@@ -63,9 +78,11 @@ export default function App() {
           for (const tab of s.tabs.filter((tab) => tab.dirty)) {
             await s.saveFile(tab.path);
           }
+          // 回执按保存后的实际状态判定：仍有脏标签即视为保存失败
           const ok = !useAppStore.getState().tabs.some((tab) => tab.dirty);
           void call("update_save_result", { ok }).catch(() => undefined);
         });
+        // listen 是异步注册：若组件在注册完成前已卸载，立刻注销以免泄漏监听
         if (cancelled) fn();
         else unlistenSave = fn;
       } catch {
@@ -81,6 +98,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    /** 全局快捷键分发：`settings` 与 `help` 互斥切换，`escape` 两者都关。 @author chiangyang */
     const onKey = (e: KeyboardEvent) => {
       const hk = hotkeyOf({
         key: e.key,

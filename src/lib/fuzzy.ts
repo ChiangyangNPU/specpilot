@@ -1,11 +1,28 @@
-// 快速打开与 @ 补全共用的模糊搜索：≥2 字符起搜；文件名权重高于目录。
+/**
+ * 快速打开与 @ 补全共用的模糊搜索：≥2 字符起搜；文件名权重高于目录。
+ *
+ * @author chiangyang
+ */
 
+/**
+ * 模糊搜索命中项：路径与得分（越高越靠前）。
+ *
+ * @author chiangyang
+ */
 export interface FuzzyMatch {
   path: string;
   score: number;
 }
 
-/** 返回匹配分数（越高越好），不匹配返回 null。 */
+/**
+ * 返回匹配分数（越高越好），不匹配返回 null。
+ *
+ * @param query 查询串（大小写不敏感）
+ * @param candidate 候选路径
+ * @returns 分数；query 为空返回 0，candidate 不包含 query 的子序列时返回 null
+ *
+ * @author chiangyang
+ */
 export function fuzzyScore(query: string, candidate: string): number | null {
   const q = query.toLowerCase();
   const c = candidate.toLowerCase();
@@ -35,6 +52,7 @@ export function fuzzyScore(query: string, candidate: string): number | null {
   const basenameStart = c.length - baseName.length;
   const matchInBasename = firstMatch >= basenameStart;
 
+  // 基础分 10 + 连续命中奖励；query 整段出现在文件名内 +30，首字符落在文件名内 +10
   let score = 10 + contiguousBonus + (inBasename ? 30 : 0) + (matchInBasename ? 10 : 0);
   // 越早命中越好，路径越短越好
   score += Math.max(0, 20 - (firstMatch - 0));
@@ -43,6 +61,16 @@ export function fuzzyScore(query: string, candidate: string): number | null {
   return score;
 }
 
+/**
+ * 对路径列表做模糊搜索并按得分降序截断。
+ *
+ * @param query 查询串；不足 2 字符直接返回空数组
+ * @param paths 候选路径
+ * @param limit 最多返回条数
+ * @returns 得分降序（同分按路径字典序）的命中列表
+ *
+ * @author chiangyang
+ */
 export function fuzzySearch(query: string, paths: string[], limit = 50): FuzzyMatch[] {
   if (query.length < 2) return [];
   const results: FuzzyMatch[] = [];

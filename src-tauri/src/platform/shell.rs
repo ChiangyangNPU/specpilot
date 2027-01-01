@@ -1,5 +1,10 @@
 //! 平台默认 shell。
+//!
+//! @author chiangyang
 
+/// 默认 shell 的启动规格：可执行程序与参数。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSpec {
     pub program: String,
@@ -7,6 +12,8 @@ pub struct ShellSpec {
 }
 
 /// macOS/Linux 取 `$SHELL`（缺省 `/bin/zsh`）；Windows 取 PowerShell（pwsh 优先，否则 powershell.exe）。
+///
+/// @author chiangyang
 pub fn default_shell() -> ShellSpec {
     #[cfg(not(windows))]
     {

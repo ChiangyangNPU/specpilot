@@ -6,12 +6,16 @@
 //! - 比较时大小写不敏感
 //!
 //! 越界防护：`resolve_under` 拒绝绝对路径、`..` 逃逸、符号链接逃逸与不存在路径的祖先逃逸。
+//!
+//! @author chiangyang
 
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::{AppError, AppResult, ErrorCode};
 
 /// 纯字符串的 Windows 规范化（可在任意平台单测）。
+///
+/// @author chiangyang
 pub fn normalize_windows_str(input: &str) -> String {
     let mut t = input.replace('/', "\\");
     if let Some(rest) = t.strip_prefix("\\\\?\\UNC\\") {
@@ -29,6 +33,8 @@ pub fn normalize_windows_str(input: &str) -> String {
 }
 
 /// 词法规范化：折叠 `.` 与可消解的 `..`（不访问文件系统）。
+///
+/// @author chiangyang
 pub fn normalize_lexical(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in p.components() {
@@ -36,6 +42,7 @@ pub fn normalize_lexical(p: &Path) -> PathBuf {
             Component::CurDir => {}
             Component::ParentDir => {
                 if !out.pop() {
+                    // 无可消解的父目录时保留 `..`
                     out.push("..");
                 }
             }
@@ -49,6 +56,8 @@ pub fn normalize_lexical(p: &Path) -> PathBuf {
 }
 
 /// 去掉 Windows verbatim 前缀（`\\?\`），非 Windows 下原样返回。
+///
+/// @author chiangyang
 pub fn strip_verbatim(p: &Path) -> PathBuf {
     #[cfg(windows)]
     {
@@ -61,6 +70,8 @@ pub fn strip_verbatim(p: &Path) -> PathBuf {
 }
 
 /// 路径等价比较：Windows 大小写不敏感；其他平台按词法规范化比较。
+///
+/// @author chiangyang
 pub fn same_path(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -75,13 +86,19 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// 尽量规范化路径（解析符号链接）；路径不存在时退化为词法规范化。
+///
+/// @author chiangyang
 fn canonical_or_lexical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| normalize_lexical(p))
 }
 
 /// 最近的已存在祖先是否（规范化后）仍位于 base 内。
+///
+/// @author chiangyang
 fn ancestor_within_base(base_canon: &Path, lexical: &Path) -> bool {
     let mut probe = lexical.to_path_buf();
+    // 向上找到最近存在的祖先并 canonicalize，检测目标尚未创建时经由符号链接目录的逃逸
     loop {
         if probe.exists() {
             return match std::fs::canonicalize(&probe) {
@@ -98,6 +115,8 @@ fn ancestor_within_base(base_canon: &Path, lexical: &Path) -> bool {
 /// 把 `rel` 解析到 `base` 之下；越界返回 `code` 指定的错误。
 ///
 /// 拒绝：绝对路径 / 带盘符前缀、词法逃逸（`..`）、符号链接逃逸、不存在目标的祖先逃逸。
+///
+/// @author chiangyang
 pub fn resolve_under(base: &Path, rel: &str, code: ErrorCode) -> AppResult<PathBuf> {
     let rel_path = Path::new(rel);
     // 绝对路径或带盘符前缀一律拒绝
@@ -120,6 +139,8 @@ pub fn resolve_under(base: &Path, rel: &str, code: ErrorCode) -> AppResult<PathB
 }
 
 /// 解析项目相对路径（错误码固定为 PATH_OUTSIDE_PROJECT）。
+///
+/// @author chiangyang
 pub fn resolve_in_project(root: &Path, rel: &str) -> AppResult<PathBuf> {
     resolve_under(root, rel, ErrorCode::PathOutsideProject)
 }

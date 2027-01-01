@@ -1,5 +1,7 @@
 //! 项目相关 commands：list_projects / open_project / remove_recent_project /
 //! check_git_repo / detect_project_commands / set_project_commands。
+//!
+//! @author chiangyang
 
 use std::path::Path;
 
@@ -11,26 +13,45 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::gitx;
 use crate::store::ProjectRow;
 
+/// 项目的 build / lint / test 命令（shell 命令行字符串，供阶段模板 `{{project.commands.*}}` 使用）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectCommandsDto {
+    /// 构建命令；未配置为 `None`。
     pub build: Option<String>,
+    /// Lint 命令；未配置为 `None`。
     pub lint: Option<String>,
+    /// 测试命令；未配置为 `None`。
     pub test: Option<String>,
 }
 
+/// 项目 DTO。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDto {
+    /// 项目 id（SQLite 自增主键）。
     pub id: i64,
+    /// 项目根目录路径。
     pub path: String,
+    /// 展示名（登记时取目录名）。
     pub name: String,
+    /// 目录当前是否存在于磁盘。
     pub exists: bool,
+    /// 最近打开时间，Unix 毫秒；从未记录时为 `None`。
     pub last_opened_at: Option<i64>,
+    /// 目录是否为 git 仓库；目录不存在时为 `None`。
     pub is_git_repo: Option<bool>,
+    /// 项目命令；未探测 / 未配置时各字段为 `None`。
     pub commands: Option<ProjectCommandsDto>,
 }
 
+/// 存储行 → DTO，并实时检查目录是否存在及是否为 git 仓库。
+///
+/// @author chiangyang
 pub fn row_to_dto(row: ProjectRow) -> ProjectDto {
     let exists = Path::new(&row.path).is_dir();
     let is_git_repo = if exists {
@@ -53,6 +74,9 @@ pub fn row_to_dto(row: ProjectRow) -> ProjectDto {
     }
 }
 
+/// 查项目根路径；项目不存在返回 `PROJECT_NOT_FOUND`。
+///
+/// @author chiangyang
 fn project_path(state: &State<'_, AppState>, project_id: i64) -> AppResult<String> {
     let store = state
         .store
@@ -67,6 +91,9 @@ fn project_path(state: &State<'_, AppState>, project_id: i64) -> AppResult<Strin
     Ok(row.path)
 }
 
+/// 列出全部项目，按最近打开时间倒序（从未打开的排最后）。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn list_projects(state: State<'_, AppState>) -> AppResult<Vec<ProjectDto>> {
     let store = state
@@ -77,6 +104,10 @@ pub fn list_projects(state: State<'_, AppState>) -> AppResult<Vec<ProjectDto>> {
     Ok(rows.into_iter().map(row_to_dto).collect())
 }
 
+/// 打开项目：校验目录存在后 upsert 项目记录（刷新 `last_opened_at`），并为该项目启动工作区文件
+/// 监听，变更经 `workspace://changed` 推送 `{projectId, changes}`。目录不存在返回 `IO_ERROR`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn open_project(
     path: String,
@@ -128,6 +159,9 @@ pub fn open_project(
     Ok(row_to_dto(row))
 }
 
+/// 从最近列表移除项目：只删数据库记录，不动磁盘目录。项目不存在返回 `PROJECT_NOT_FOUND`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn remove_recent_project(project_id: i64, state: State<'_, AppState>) -> AppResult<()> {
     let store = state
@@ -137,12 +171,18 @@ pub fn remove_recent_project(project_id: i64, state: State<'_, AppState>) -> App
     store.remove_project(project_id)
 }
 
+/// 判断项目目录是否为 git 仓库，返回 `{isRepo}`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn check_git_repo(project_id: i64, state: State<'_, AppState>) -> AppResult<serde_json::Value> {
     let path = project_path(&state, project_id)?;
     Ok(serde_json::json!({"isRepo": gitx::is_repo(Path::new(&path))}))
 }
 
+/// 按生态清单文件探测项目的 build / lint / test 命令（见 `commands::detect`）；只返回结果，不落库。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn detect_project_commands(
     project_id: i64,
@@ -157,6 +197,9 @@ pub fn detect_project_commands(
     })
 }
 
+/// 保存项目命令；全空白的值归一为 `None`（即清除该项）。项目不存在返回 `PROJECT_NOT_FOUND`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn set_project_commands(
     project_id: i64,

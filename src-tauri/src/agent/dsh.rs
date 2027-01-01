@@ -2,6 +2,8 @@
 //! 按行 JSON（dsh-headless README「机器可读输出」）：`session` 开头、`final` 收口，其间 `status` / `text` /
 //! `thinking` / `tool_call` / `tool_result`；文本在步骤提交时整块到达（非逐 token）。轮次外失败只有
 //! `error` 事件而没有 `final`；轮次内失败仍以 `final`（reason 非 completed）结束且进程退出 1。
+//!
+//! @author chiangyang
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,6 +15,8 @@ use super::login::is_auth_error;
 
 /// headless profile 默认禁用凭据存储、authorization 与 DeepSeek account，只用启动环境里的密钥；
 /// 叠加此 patch 恢复后才能用 GUI / CC Switch 保存的登录（dsh-headless README「凭据」）。
+///
+/// @author chiangyang
 pub const RESTORE_CREDENTIALS_PATCH: &str = "\
 - id: credentials
   disabled: false
@@ -23,20 +27,32 @@ pub const RESTORE_CREDENTIALS_PATCH: &str = "\
 ";
 
 /// headless 出厂默认供应商（`agent-default-model.provider`）。
+///
+/// @author chiangyang
 const DEFAULT_PROVIDER: &str = "deepseek-official";
 
+/// dsh 解析状态：登记进行中的文件类工具调用（路径 + 操作），供 `tool_result` 成功时补发 `FileChange`。
+///
+/// @author chiangyang
 #[derive(Debug, Default)]
 pub struct DshParseState {
-    /// callId → (工具名, 文件路径, 操作)：tool_result 成功时据此补发 FileChange
+    /// callId → (文件路径, 操作)：tool_result 成功时据此补发 FileChange
     file_calls: HashMap<String, (String, FileOp)>,
 }
 
 impl DshParseState {
+    /// 创建空状态。
+    ///
+    /// @author chiangyang
     pub fn new() -> Self {
         Self::default()
     }
 }
 
+/// dsh 工具名 → `ToolKind`：read / glob / grep 系为读文件，write / edit / apply_patch 系为写文件，
+/// bash / pwsh 为命令，其余归其他。
+///
+/// @author chiangyang
 fn map_tool(name: &str) -> ToolKind {
     match name {
         "read" | "read_image" | "glob" | "grep" => ToolKind::ReadFile,
@@ -46,6 +62,9 @@ fn map_tool(name: &str) -> ToolKind {
     }
 }
 
+/// 是否为会产生文件变更的工具（write / edit / apply_patch / str_replace_editor），决定是否登记并补发 `FileChange`。
+///
+/// @author chiangyang
 fn is_file_tool(name: &str) -> bool {
     matches!(
         name,
@@ -53,10 +72,16 @@ fn is_file_tool(name: &str) -> bool {
     )
 }
 
+/// 取 JSON 对象的字符串字段；缺失或非字符串时返回 `None`。
+///
+/// @author chiangyang
 fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(|x| x.as_str())
 }
 
+/// `text` / `thinking` 事件的文本块 → 单个 `TextDelta`（已脱敏）；文本为空时不发射。
+///
+/// @author chiangyang
 fn text_delta(v: &Value, kind: TextKind) -> Vec<AgentEvent> {
     match str_field(v, "text") {
         Some(t) if !t.is_empty() => vec![AgentEvent::TextDelta {
@@ -67,6 +92,9 @@ fn text_delta(v: &Value, kind: TextKind) -> Vec<AgentEvent> {
     }
 }
 
+/// 构造终止性错误事件：消息命中鉴权模式时用 `AGENT_NOT_LOGGED_IN`，否则 `AGENT_TURN_FAILED`。
+///
+/// @author chiangyang
 fn error_event(message: &str) -> AgentEvent {
     let code = if is_auth_error(message) {
         "AGENT_NOT_LOGGED_IN"
@@ -81,6 +109,8 @@ fn error_event(message: &str) -> AgentEvent {
 }
 
 /// `final.reason` 里的失败描述：兼容 `reason.message` / `reason.error.message` / `reason.code`，都没有时用 kind。
+///
+/// @author chiangyang
 fn reason_text(reason: &Value) -> String {
     if let Some(m) = str_field(reason, "message") {
         return m.to_string();
@@ -96,6 +126,10 @@ fn reason_text(reason: &Value) -> String {
         .to_string()
 }
 
+/// 处理 `tool_call`：发射 `ToolCallStart`（命令以 command 为 target，文件工具以 file_path / path 为 target，
+/// 其余为工具名），并把文件类调用登记到 `state.file_calls`。
+///
+/// @author chiangyang
 fn handle_tool_call(v: &Value, state: &mut DshParseState) -> Vec<AgentEvent> {
     let name = str_field(v, "tool").unwrap_or("unknown");
     let call_id = str_field(v, "callId").unwrap_or("").to_string();
@@ -145,10 +179,15 @@ fn handle_tool_call(v: &Value, state: &mut DshParseState) -> Vec<AgentEvent> {
     }]
 }
 
+/// 处理 `tool_result`：发射 `ToolCallEnd`（`status == completed` 为成功；带 `error` 时把错误码追加到输出末尾），
+/// 仅在成功时补发已登记的 `FileChange`，随后无论成败都清掉登记。
+///
+/// @author chiangyang
 fn handle_tool_result(v: &Value, state: &mut DshParseState) -> Vec<AgentEvent> {
     let call_id = str_field(v, "callId").unwrap_or("").to_string();
     let ok = str_field(v, "status") == Some("completed");
     let mut output = str_field(v, "result").map(|s| s.to_string());
+    // 带错误对象时把 code（或 name）以 [CODE] 形式追加到输出末尾，不让失败原因被吞掉
     if let Some(err) = v.get("error") {
         let tag = err
             .get("code")
@@ -183,6 +222,9 @@ fn handle_tool_result(v: &Value, state: &mut DshParseState) -> Vec<AgentEvent> {
     out
 }
 
+/// 处理 `final`：`reason.kind == completed` 发射 `Completed`（含 `text`），否则按 `reason` 构造终止性错误。
+///
+/// @author chiangyang
 fn handle_final(v: &Value) -> Vec<AgentEvent> {
     let session_id = str_field(v, "sessionId").map(|s| s.to_string());
     let text = str_field(v, "text").unwrap_or("").to_string();
@@ -201,6 +243,8 @@ fn handle_final(v: &Value) -> Vec<AgentEvent> {
 }
 
 /// 解析一行 `dsh headless --json` 输出。
+///
+/// @author chiangyang
 pub fn parse_line(line: &str, state: &mut DshParseState) -> Vec<AgentEvent> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -235,6 +279,8 @@ pub fn parse_line(line: &str, state: &mut DshParseState) -> Vec<AgentEvent> {
 }
 
 /// 取 YAML 双引号标量（JSON 字符串是其子集），避免模型名里的特殊字符破坏 patch 文件。
+///
+/// @author chiangyang
 fn yaml_scalar(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
 }
@@ -242,6 +288,8 @@ fn yaml_scalar(s: &str) -> String {
 /// 模型设置 → `agent-default-model` 覆盖项。`--patch` 对 `config` 是整体替换，必须连同 provider 一起给出；
 /// 约定 `provider/model` 指定自定义供应商（如 CC Switch 写入的 `cc-switch-deep-seek/deepseek-flash`），
 /// 否则使用出厂默认供应商。
+///
+/// @author chiangyang
 pub fn model_patch_entry(model: &str) -> String {
     // 只取第一行，杜绝换行注入其他 patch 条目
     let first = model.lines().next().unwrap_or("").trim().to_string();
@@ -257,12 +305,15 @@ pub fn model_patch_entry(model: &str) -> String {
 }
 
 /// 写出本次运行叠加到 headless profile 的 patch（恢复凭据存储 + 可选模型覆盖）；内容未变时不重写。
+///
+/// @author chiangyang
 pub fn ensure_patch_file(data_dir: &Path, model: Option<&str>) -> std::io::Result<PathBuf> {
     let mut content = RESTORE_CREDENTIALS_PATCH.to_string();
     if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
         content.push_str(&model_patch_entry(m));
     }
     let path = data_dir.join("dsh").join("headless.patch.yml");
+    // 旧文件与新内容逐字节比对，一致则不写；文件不存在时 read 失败视为不等，走写入
     if std::fs::read(&path).ok().as_deref() != Some(content.as_bytes()) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

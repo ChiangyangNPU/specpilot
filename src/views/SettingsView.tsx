@@ -1,3 +1,9 @@
+/**
+ * 设置弹窗：外观（主题预设 / 深浅模式 / 字号）、Agent 权限、Skill 来源与更新、流水线管理、
+ * 通用项、应用更新与关于；支持标题栏拖拽移动、左侧导航与内容区滚动联动。
+ *
+ * @author chiangyang
+ */
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { call } from "../lib/ipc";
@@ -9,33 +15,61 @@ import { activeSectionAt } from "../lib/scroll-spy";
 import { useAppStore } from "../stores/app-store";
 import { useUpdateStore } from "../stores/update-store";
 
+/**
+ * `get_skill_status` 返回的 Skill 仓库状态。
+ *
+ * @author chiangyang
+ */
 interface SkillStatus {
+  /** 就绪状态：`ready` / `failed`，其余视为未就绪。 */
   state: string;
+  /** Skill 来源（远程仓库或本地目录）；null 表示尚无来源。 */
   source: { kind: string; url?: string; branch?: string; dir?: string; mirror?: string } | null;
+  /** 当前检出的 commit 哈希。 */
   commit: string | null;
+  /** 当前 commit 的日期文本。 */
   commitDate: string | null;
+  /** 远端更新检查结果：`update_available` / `up_to_date`，未检查时为 `unknown`。 */
   update: string;
+  /** 各镜像拉取失败的错误明细。 */
   errors: { url: string; branch: string; code: string; params: Record<string, unknown> }[];
+  /** Skill 实际所在的本地目录。 */
   dir?: string | null;
 }
 
+/**
+ * `list_pipelines` 返回的流水线摘要。
+ *
+ * @author chiangyang
+ */
 interface PipelineSummary {
   id: string;
   name: string;
   version: string;
+  /** 是否启用；内置流水线不可切换。 */
   enabled: boolean;
+  /** 是否为内置流水线。 */
   builtin: boolean;
+  /** TOML 校验是否通过。 */
   valid: boolean;
+  /** 校验失败的错误列表（含行列与字段路径）。 */
   errors: { code: string; line: number | null; col: number | null; fieldPath: string | null }[];
 }
 
+/**
+ * 编辑中的流水线（`get_pipeline` 返回 TOML 原文，保存时整体回传）。
+ *
+ * @author chiangyang
+ */
 interface EditingPipeline {
   id: string;
   name: string;
   builtin: boolean;
+  /** 编辑框中的 TOML 全文。 */
   toml: string;
 }
 
+/** 新建流水线时预填的 TOML 模板。 @author chiangyang */
 const NEW_PIPELINE_TOML = `[meta]
 id = "my-pipeline"
 name = "My Pipeline"
@@ -51,8 +85,14 @@ outputs = ["docs/01-srs.md"]
 prompt = "Write docs/01-srs.md for: {{requirement}}"
 `;
 
+/**
+ * 设置页分区 id，同时作为左侧导航项与滚动高亮的状态值。
+ *
+ * @author chiangyang
+ */
 type SectionId = "appearance" | "agents" | "skill" | "pipelines" | "general" | "update" | "about";
 
+/** 左侧导航顺序；`target` 为内容区对应分区元素的 id。 @author chiangyang */
 const NAV_SECTIONS: { id: SectionId; target: string; labelKey: MessageKey }[] = [
   { id: "appearance", target: "sec-appearance", labelKey: "settings.nav.appearance" },
   { id: "agents", target: "sec-agents", labelKey: "settings.nav.agents" },
@@ -63,12 +103,14 @@ const NAV_SECTIONS: { id: SectionId; target: string; labelKey: MessageKey }[] = 
   { id: "about", target: "sec-about", labelKey: "settings.nav.about" },
 ];
 
+/** 深浅模式选项。 @author chiangyang */
 const THEME_MODES: { value: "system" | "light" | "dark"; labelKey: MessageKey }[] = [
   { value: "system", labelKey: "settings.theme.system" },
   { value: "light", labelKey: "settings.theme.light" },
   { value: "dark", labelKey: "settings.theme.dark" },
 ];
 
+/** 「关于」页展示的第三方依赖与许可证。 @author chiangyang */
 const THIRD_PARTY: { name: string; url: string; license: string }[] = [
   { name: "Tauri", url: "https://github.com/tauri-apps/tauri/blob/dev/LICENSE", license: "MIT / Apache-2.0" },
   { name: "React", url: "https://github.com/facebook/react", license: "MIT" },
@@ -99,6 +141,7 @@ const THIRD_PARTY: { name: string; url: string; license: string }[] = [
   { name: "portable-pty", url: "https://github.com/wez/wezterm", license: "MIT" },
 ];
 
+/** 设置弹窗标题栏的关闭按钮图标。 @author chiangyang */
 function CloseIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
@@ -107,12 +150,27 @@ function CloseIcon() {
   );
 }
 
+/**
+ * 把 Skill 状态映射为本地化文案。
+ *
+ * @param state 后端返回的状态字符串
+ * @returns 对应的 i18n 文案；未知状态按未就绪显示
+ *
+ * @author chiangyang
+ */
 function skillStateLabel(state: string): string {
   if (state === "ready") return t("settings.skill.ready");
   if (state === "failed") return t("settings.skill.failed");
   return t("settings.skill.notReady");
 }
 
+/**
+ * 设置弹窗组件。
+ *
+ * @param onClose 关闭回调（点击遮罩或关闭按钮时调用）
+ *
+ * @author chiangyang
+ */
 export default function SettingsView({ onClose }: { onClose: () => void }) {
   const { settings, agents, updateSettings, refreshAgents } = useAppStore();
   const updateStatus = useUpdateStore((s) => s.status);
@@ -121,6 +179,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
   const installUpdate = useUpdateStore((s) => s.install);
 
   const updateBusy = updateStatus.status === "checking" || updateStatus.status === "downloading";
+  // 把更新状态机的各状态映射为可读文案，下载中附带百分比
   const updateStatusText = (() => {
     switch (updateStatus.status) {
       case "idle":
@@ -156,9 +215,11 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     let startY = 0;
     let startLeft = 0;
     let startTop = 0;
+    /** 按下标题栏：记录起点并把弹窗从 flex 居中切换为 fixed 定位。 @author chiangyang */
     const onDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       const target = e.target as Element | null;
+      // 带 data-no-drag 的元素（如关闭按钮）不触发拖动
       if (target && target.closest("[data-no-drag]")) return;
       const rect = modal.getBoundingClientRect();
       modal.style.position = "fixed";
@@ -173,6 +234,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
       header.setPointerCapture(e.pointerId);
       e.preventDefault();
     };
+    /** 拖动移动弹窗，位置限制在视口内。 @author chiangyang */
     const onMove = (e: PointerEvent) => {
       if (!dragging) return;
       const left = Math.min(
@@ -186,6 +248,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
       modal.style.left = `${left}px`;
       modal.style.top = `${top}px`;
     };
+    /** 松开结束拖动。 @author chiangyang */
     const onUp = () => {
       dragging = false;
     };
@@ -202,6 +265,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
   }, []);
 
   // 滚动联动：高亮当前所在分类
+  /** 内容区滚动时按各分区位置高亮左侧对应导航项。 @author chiangyang */
   const onContentScroll = () => {
     const content = contentRef.current;
     if (!content) return;
@@ -219,6 +283,13 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     if (next && next !== active) setActive(next);
   };
 
+  /**
+   * 点击导航项：平滑滚动到对应分区并同步高亮。
+   *
+   * @param id 目标分区 id
+   *
+   * @author chiangyang
+   */
   const jumpTo = (id: SectionId) => {
     const content = contentRef.current;
     const nav = NAV_SECTIONS.find((n) => n.id === id);
@@ -236,6 +307,11 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
   const [localDir, setLocalDir] = useState("");
   const [skillError, setSkillError] = useState<string>("");
 
+  /**
+   * 拉取 Skill 状态；失败时写入 `skillError` 显示。
+   *
+   * @author chiangyang
+   */
   const refreshSkill = useCallback(async () => {
     try {
       setSkill(await call<SkillStatus>("get_skill_status"));
@@ -250,6 +326,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
   const [saveErrors, setSaveErrors] = useState<string[]>([]);
   const [pipelineError, setPipelineError] = useState<string>("");
 
+  /** 拉取流水线列表；失败时写入 `pipelineError` 显示。 @author chiangyang */
   const loadPipelines = useCallback(async () => {
     try {
       setPipelines(await call<PipelineSummary[]>("list_pipelines", {}));
@@ -263,6 +340,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     void loadPipelines();
   }, [refreshSkill, loadPipelines]);
 
+  /** 拉取（更新）Skill 仓库，期间按钮置忙；完成后刷新状态。 @author chiangyang */
   const onPullSkill = async () => {
     setSkillBusy(true);
     setSkillError("");
@@ -276,6 +354,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** 检查 Skill 远端更新；返回的 state 用于显示「已是最新」徽标，并顺带刷新状态。 @author chiangyang */
   const onCheckUpdate = async () => {
     setSkillError("");
     try {
@@ -288,6 +367,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** 把 Skill 来源切换为本地目录并刷新状态。 @author chiangyang */
   const onSetLocal = async () => {
     setSkillError("");
     try {
@@ -301,6 +381,13 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /**
+   * 打开流水线编辑：拉取 TOML 原文并清空上次的保存错误。
+   *
+   * @param id 流水线 id
+   *
+   * @author chiangyang
+   */
   const openEdit = async (id: string) => {
     setSaveErrors([]);
     try {
@@ -313,6 +400,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** 保存编辑中的 TOML；后端返回逐条校验错误时按行列展示，否则展示错误码与信息。 @author chiangyang */
   const onSavePipeline = async () => {
     if (!editing) return;
     setSaveErrors([]);
@@ -338,6 +426,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** 复制流水线：id 加 `-copy` 后缀，名称加本地化后缀，完成后刷新列表。 @author chiangyang */
   const onDuplicate = async (p: PipelineSummary) => {
     setPipelineError("");
     try {
@@ -353,6 +442,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** 切换流水线启用状态后刷新列表。 @author chiangyang */
   const onToggle = async (p: PipelineSummary) => {
     setPipelineError("");
     try {
@@ -364,6 +454,14 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /**
+   * 切换 Agent 权限级别；切到 `full_auto` 需二次确认，其余设置原样回传，失败时复用 `skillError` 显示。
+   *
+   * @param agentId Agent id
+   * @param permission 目标权限级别
+   *
+   * @author chiangyang
+   */
   const onPermissionChange = async (agentId: string, permission: string) => {
     const agent = agents.find((a) => a.id === agentId);
     if (permission === "full_auto" && !confirmDanger(t("confirm.fullAuto"))) return;
@@ -382,6 +480,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** 选中主题卡片：一次性写入深浅模式与配色预设。 @author chiangyang */
   const onPickThemeCard = (card: ThemeCard) => {
     void updateSettings({
       appearance: { theme: card.theme, themePreset: card.preset },
@@ -389,6 +488,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
   };
 
   // 外链统一交给系统默认程序（插件 opener，capability 已放行 http/https/mailto）
+  /** 拦截链接默认跳转交给系统浏览器；插件不可用时回退 `window.open`。 @author chiangyang */
   const openExternal = (e: MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
     const href = e.currentTarget.getAttribute("href");
@@ -413,6 +513,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
     </div>
   );
 
+  // 主题卡片高亮规则：有配色预设用预设，否则深色模式对应 dark 卡片，其余归 default
   const activeCardId = !settings
     ? "default"
     : settings.appearance.themePreset !== "default"

@@ -1,3 +1,9 @@
+/**
+ * 工作台主视图：左侧会话 / 运行 / Agent 导航，中间按模式切换对话 / 流水线 / 编辑器 / 终端，
+ * 右侧文件树与 Git 面板；负责三栏宽度拖拽与持久化、快速打开及中央标签的右键菜单。
+ *
+ * @author chiangyang
+ */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import Editor from "../components/Editor";
@@ -34,6 +40,7 @@ import { useChatStore } from "../stores/chat-store";
 import { useRunsStore } from "../stores/runs-store";
 
 
+/** 中央「对话」标签图标。 @author chiangyang */
 function IconChat() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -41,6 +48,7 @@ function IconChat() {
     </svg>
   );
 }
+/** 中央「流水线」标签图标。 @author chiangyang */
 function IconPipeline() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -50,6 +58,7 @@ function IconPipeline() {
     </svg>
   );
 }
+/** 中央「编辑器」标签图标。 @author chiangyang */
 function IconEditor() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -57,6 +66,7 @@ function IconEditor() {
     </svg>
   );
 }
+/** 中央「终端」标签图标。 @author chiangyang */
 function IconTerminal() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -64,6 +74,7 @@ function IconTerminal() {
     </svg>
   );
 }
+/** 左侧导航栏显隐切换按钮的图标。 @author chiangyang */
 function IconSidebarLeft() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -72,6 +83,7 @@ function IconSidebarLeft() {
     </svg>
   );
 }
+/** 右侧文件树面板显隐切换按钮的图标。 @author chiangyang */
 function IconSidebarRight() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -81,13 +93,26 @@ function IconSidebarRight() {
   );
 }
 
+/**
+ * 中央标签右键菜单的单个菜单项。
+ *
+ * @author chiangyang
+ */
 interface ContextMenuItem {
   label: string;
   onClick: () => void;
+  /** 为 true 时置灰不可点。 */
   disabled?: boolean;
 }
 
-/** 网格内容区宽度（clientWidth 含 padding，需扣除左右留白才能与列宽口径一致）。 */
+/**
+ * 网格内容区宽度（clientWidth 含 padding，需扣除左右留白才能与列宽口径一致）。
+ *
+ * @param el 工作台网格容器
+ * @returns 扣除左右 padding 后的内容宽度，最小为 0
+ *
+ * @author chiangyang
+ */
 function gridContentWidth(el: HTMLElement): number {
   const cs = getComputedStyle(el);
   const pl = Number.parseFloat(cs.paddingLeft) || 0;
@@ -95,6 +120,11 @@ function gridContentWidth(el: HTMLElement): number {
   return Math.max(0, el.clientWidth - pl - pr);
 }
 
+/**
+ * 右侧文件树：按路径过滤、隐藏文件开关，目录折叠状态持久化到 localStorage。
+ *
+ * @author chiangyang
+ */
 function FileTree() {
   const { tree, showHidden, toggleHidden, openFile, activePath } = useAppStore();
   const [filter, setFilter] = useState("");
@@ -104,6 +134,7 @@ function FileTree() {
     saveCollapsedDirs(collapsed);
   }, [collapsed]);
 
+  // 过滤时只保留路径命中（大小写不敏感子串）的文件节点再重建树，目录由 buildTree 按路径重新聚合
   const nodes = useMemo(() => {
     const q = filter.trim().toLowerCase();
     const entries = q ? tree.filter((e) => !e.isDir && e.path.toLowerCase().includes(q)) : tree;
@@ -112,6 +143,7 @@ function FileTree() {
 
   const filtering = filter.trim().length > 0;
 
+  /** 切换目录的折叠状态（不可变更新 `Set`）。 @author chiangyang */
   const toggleDir = (path: string) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -121,9 +153,19 @@ function FileTree() {
     });
   };
 
+  /**
+   * 递归渲染树节点：目录行可点击折叠，文件行点击打开；缩进随深度递增。
+   *
+   * @param list 同层节点
+   * @param depth 当前深度（根为 0）
+   * @returns 该层的 JSX 列表
+   *
+   * @author chiangyang
+   */
   const renderNodes = (list: TreeNode[], depth: number): ReactNode =>
     list.map((node) => {
       if (node.isDir) {
+        // 过滤态强制展开所有目录，保证命中项可见
         const isCollapsed = !filtering && collapsed.has(node.path);
         return (
           <li key={node.path}>
@@ -182,11 +224,17 @@ function FileTree() {
   );
 }
 
+/**
+ * 右侧 Git 面板：变更列表与 diff、提交，以及 workbench 分支的合并 / 清理；非仓库时提供初始化入口。
+ *
+ * @author chiangyang
+ */
 function GitPanel() {
   const { current, gitStatus, gitDiff, loadGit, loadDiff, commit, discard, initGit } = useAppStore();
   const [message, setMessage] = useState("");
   const [branches, setBranches] = useState<{ name: string }[]>([]);
 
+  /** 拉取当前项目的 workbench 分支列表；无当前项目或请求失败时忽略。 @author chiangyang */
   const loadBranches = async () => {
     if (!current) return;
     try {
@@ -200,6 +248,7 @@ function GitPanel() {
     }
   };
 
+  // 进入仓库 / 切换分支 / 切换项目时刷新分支列表
   useEffect(() => {
     if (gitStatus?.isRepo) void loadBranches();
   }, [gitStatus?.isRepo, gitStatus?.branch, current?.id]);
@@ -216,6 +265,7 @@ function GitPanel() {
     );
   }
 
+  /** 把指定 workbench 分支 fast-forward 合并到当前分支（需二次确认），成功后刷新状态与分支列表。 @author chiangyang */
   const onMerge = async (name: string) => {
     if (!current) return;
     if (!confirmDanger(t("confirm.merge", { branch: name }))) return;
@@ -228,6 +278,7 @@ function GitPanel() {
     }
   };
 
+  /** 清理 worktree 并删除对应分支（需二次确认）；分支名带 workbench/ 前缀时映射为 runId。 @author chiangyang */
   const onCleanup = async (name: string) => {
     if (!current) return;
     if (!confirmDanger(t("confirm.cleanupWorktree", { branch: name }))) return;
@@ -319,9 +370,15 @@ function GitPanel() {
   );
 }
 
+/**
+ * 订阅 `workspace://changed`：事件属于当前项目时刷新文件树，并重载未修改的标签页内容。
+ *
+ * @author chiangyang
+ */
 function useWorkspaceEvents() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    /** 注册监听；非 Tauri 环境（无 IPC）时静默跳过。 @author chiangyang */
     const setup = async () => {
       try {
         unlisten = await listen<{ projectId: number; changes: string[] }>(
@@ -343,6 +400,12 @@ function useWorkspaceEvents() {
   }, []);
 }
 
+/**
+ * 工作台组件：三栏 grid 布局，左右栏宽度可拖拽并持久化；中央按 `centerMode` 切换四种视图，
+ * 编辑器模式下再渲染标签页与编辑器。同时在此挂载 agent / run / workspace 事件订阅与工作台级快捷键。
+ *
+ * @author chiangyang
+ */
 export default function Workbench() {
   const {
     current,
@@ -374,6 +437,7 @@ export default function Workbench() {
   const closeActiveTerminal = useTerminalStore((s) => s.closeActive);
   const closeAllTerminals = useTerminalStore((s) => s.closeAll);
 
+  // 左栏 / 文件树显隐状态持久化到 localStorage
   useEffect(() => {
     saveTreeVisible(showTree);
   }, [showTree]);
@@ -385,11 +449,13 @@ export default function Workbench() {
   // 右键菜单：点击外部或 Esc 关闭
   useEffect(() => {
     if (!menu) return;
+    /** 点击菜单外部时关闭菜单。 @author chiangyang */
     const onPointer = (e: PointerEvent) => {
       const target = e.target as Element | null;
       if (target && target.closest(".context-menu")) return;
       setMenu(null);
     };
+    /** 按 Esc 关闭菜单。 @author chiangyang */
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMenu(null);
     };
@@ -401,6 +467,14 @@ export default function Workbench() {
     };
   }, [menu]);
 
+  /**
+   * 构建中央标签的右键菜单项并定位到指针处（限制在视口内）；无可用项时不弹出。
+   *
+   * @param e 右键事件（会阻止默认菜单）
+   * @param mode 标签类型，决定菜单项集合
+   *
+   * @author chiangyang
+   */
   const openTabMenu = (
     e: React.MouseEvent,
     mode: "chat" | "pipeline" | "editor" | "terminal",
@@ -470,6 +544,7 @@ export default function Workbench() {
       });
     }
     if (items.length === 0) return;
+    // 按菜单宽度（188）与每项高度（32）估算，避免溢出视口
     const x = Math.max(4, Math.min(e.clientX, window.innerWidth - 188));
     const y = Math.max(4, Math.min(e.clientY, window.innerHeight - items.length * 32 - 12));
     setMenu({ x, y, items });
@@ -483,6 +558,7 @@ export default function Workbench() {
   useEffect(() => {
     const el = workbenchRef.current;
     if (!el) return;
+    /** 按当前容器宽度归一化左右栏宽度，保证中间区最小宽度；无变化时沿用原对象避免重渲染。 @author chiangyang */
     const fit = () => {
       const w = gridContentWidth(el);
       if (w <= 0) return;
@@ -492,12 +568,21 @@ export default function Workbench() {
       });
     };
     fit();
+    // 直接盯容器尺寸而非 window.resize；没有 ResizeObserver 的环境只在挂载时适配一次
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(fit);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
+  /**
+   * 开始拖拽分隔条：记录起点宽度，并通过 pointer capture 在分隔条上跟踪移动，松开后解绑临时监听。
+   *
+   * @param side 拖拽的是左栏还是右栏的分隔条
+   * @param e 指针按下事件
+   *
+   * @author chiangyang
+   */
   const startResize = (side: "left" | "right", e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const el = workbenchRef.current;
@@ -510,16 +595,19 @@ export default function Workbench() {
     handle.setPointerCapture(e.pointerId);
     setResizing(side);
 
+    /** 指针移动时按位移更新对应栏宽度，并经 clamp 保证中间区最小宽度。 @author chiangyang */
     const onMove = (ev: PointerEvent) => {
       setLayout((cur) => {
         if (side === "left") {
           const next = clampLeftWidth(containerWidth, cur.right, startLeft + ev.clientX - startX);
           return next === cur.left ? cur : { ...cur, left: next };
         }
+        // 右分隔条向左拖是右栏变宽，所以位移取负
         const next = clampRightWidth(containerWidth, cur.left, startRight - (ev.clientX - startX));
         return next === cur.right ? cur : { ...cur, right: next };
       });
     };
+    /** 拖拽结束：清除拖拽态并解绑临时监听。 @author chiangyang */
     const stop = () => {
       setResizing(null);
       handle.removeEventListener("pointermove", onMove);
@@ -530,6 +618,7 @@ export default function Workbench() {
     handle.addEventListener("pointerup", stop);
     handle.addEventListener("pointercancel", stop);
   };
+  // 快速打开候选：全部文件路径，模糊匹配最多 20 条
   const files = useMemo(() => tree.filter((e) => !e.isDir).map((e) => e.path), [tree]);
   const quickResults = useMemo(() => fuzzySearch(query, files, 20), [query, files]);
   const { sessions, currentSessionId, selectSession, createSession, deleteSession } = useChatStore();
@@ -539,6 +628,7 @@ export default function Workbench() {
   useWorkspaceEvents();
   useRunEvents();
 
+  // 切换项目时加载其运行列表
   useEffect(() => {
     if (current) void loadRuns(current.id);
   }, [current, loadRuns]);
@@ -546,6 +636,7 @@ export default function Workbench() {
   const fontSize = settings?.appearance.editorFontSize ?? 13;
 
   useEffect(() => {
+    /** 工作台级快捷键：保存 / 关闭标签 / 快速打开 / 停止生成 / 终端与编辑器互切。 @author chiangyang */
     const onKey = (e: KeyboardEvent) => {
       const hk = hotkeyOf({
         key: e.key,
@@ -566,6 +657,7 @@ export default function Workbench() {
         setQuickOpen((v) => !v);
       } else if (hk === "stop") {
         e.preventDefault();
+        // 直接取 store 实例调用，避免把 chat store 纳入本 effect 的依赖
         void useChatStore.getState().stop();
       } else if (hk === "terminal") {
         e.preventDefault();
@@ -678,6 +770,7 @@ export default function Workbench() {
             aria-label={t("layout.resize")}
             title={t("layout.resize")}
             onPointerDown={(e) => startResize("left", e)}
+            // 双击分隔条恢复左栏默认宽度（256）
             onDoubleClick={() =>
               setLayout((cur) => ({
                 ...cur,
@@ -805,6 +898,7 @@ export default function Workbench() {
             aria-label={t("layout.resize")}
             title={t("layout.resize")}
             onPointerDown={(e) => startResize("right", e)}
+            // 双击分隔条恢复右栏默认宽度（320）
             onDoubleClick={() =>
               setLayout((cur) => ({
                 ...cur,

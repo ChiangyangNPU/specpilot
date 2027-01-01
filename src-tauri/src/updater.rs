@@ -8,6 +8,8 @@
 //!   避免未保存内容因更新丢失。
 //! - 公钥未配置时（tauri.conf.json plugins.updater.pubkey 为空）不崩：
 //!   检查/下载都以 error 状态回报配置指引。
+//!
+//! @author chiangyang
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -22,11 +24,17 @@ use tauri_plugin_updater::{RemoteRelease, UpdaterExt};
 use crate::error::{AppError, AppResult, ErrorCode};
 
 /// 状态事件名（前端 update-store 订阅）
+///
+/// @author chiangyang
 pub const STATUS_EVENT: &str = "update://status";
 /// 「保存并重启」握手：请求渲染层保存
+///
+/// @author chiangyang
 pub const SAVE_REQUEST_EVENT: &str = "update://save-request";
 
 /// 更新器运行时状态
+///
+/// @author chiangyang
 pub struct UpdaterState {
     /// 「启动时自动检查更新」开关（持久化在 SQLite app_settings.general.autoCheckUpdate）
     pub auto_check: AtomicBool,
@@ -37,6 +45,9 @@ pub struct UpdaterState {
 }
 
 impl UpdaterState {
+    /// 创建更新器状态，`auto_check` 取持久化开关的当前值。
+    ///
+    /// @author chiangyang
     pub fn new(auto_check: bool) -> Self {
         Self {
             auto_check: AtomicBool::new(auto_check),
@@ -45,21 +56,32 @@ impl UpdaterState {
         }
     }
 
+    /// 运行时切换「启动时自动检查」开关（设置保存时由 settings 命令同步）。
+    ///
+    /// @author chiangyang
     pub fn set_auto(&self, enabled: bool) {
         self.auto_check.store(enabled, Ordering::SeqCst);
     }
 }
 
+/// 向渲染层广播一条更新状态（`update://status`）。
+///
+/// @author chiangyang
 fn emit_status(app: &AppHandle, status: Value) {
     // 渲染层尚未就绪时 emit 无人接收也无妨：状态是瞬时的，重开设置会重新检查
     let _ = app.emit(STATUS_EVENT, status);
 }
 
+/// 以 `error` 状态广播一条更新错误消息。
+///
+/// @author chiangyang
 fn emit_error(app: &AppHandle, message: impl Into<String>) {
     emit_status(app, json!({ "status": "error", "message": message.into() }));
 }
 
 /// 配置里的签名公钥（空串 / 缺省视为未配置）
+///
+/// @author chiangyang
 fn configured_pubkey(app: &AppHandle) -> Option<String> {
     let plugins = &app.config().plugins.0;
     let key = plugins
@@ -76,24 +98,34 @@ fn configured_pubkey(app: &AppHandle) -> Option<String> {
 }
 
 /// 公钥缺配置时的统一文案（含修复指引，避免用户以为功能坏了）
+///
+/// @author chiangyang
 const NO_PUBKEY_HINT: &str =
     "未配置更新公钥：在 src-tauri/tauri.conf.json 的 plugins.updater.pubkey 填入公钥，\
      并用签名构建（npm run dist:tauri:mac:signed / dist:tauri:win:signed）打包含签名的安装包";
 
 /// 自定义「是否有更新」比较器：让同一 base（major.minor.patch）上的
 /// `-Fix-N` 热修复被识别为比正式版更新，且 Fix 链内按数字递增。
+///
+/// @author chiangyang
 pub(crate) fn is_update(current: &Version, release: &RemoteRelease) -> bool {
     version_is_newer(current, &release.version)
 }
 
 /// 纯版本比较（拆出以便单测，无需构造 RemoteRelease）
+///
+/// @author chiangyang
 fn version_is_newer(current: &Version, remote: &Version) -> bool {
+    // base 不同：按标准 semver 比较（同 base 的预发布版低于正式版）
     if remote.major != current.major
         || remote.minor != current.minor
         || remote.patch != current.patch
     {
         return remote > current;
     }
+    // 同 base 的 Fix 链：远端有 Fix 序号而当前没有 → 有更新；两边都有 → 比序号；
+    // 远端没有 Fix → 交回标准 semver（正式版高于同 base 的 Fix 版）。
+    // 标准 semver 把 0.2.3-Fix-1 判为低于 0.2.3，不特判会把热修复误报成「无更新」
     match (fix_num(remote), fix_num(current)) {
         (Some(rn), Some(cn)) => rn > cn,
         (Some(_), None) => true,
@@ -103,6 +135,8 @@ fn version_is_newer(current: &Version, remote: &Version) -> bool {
 
 /// 从版本的预发布段解析 Fix 序号：`Fix-1` / `fix.2` / `FIX-10` → Some(N)；
 /// 非 Fix 标记的预发布（beta / rc）或正式版返回 None，交由标准 semver 处理。
+///
+/// @author chiangyang
 fn fix_num(v: &Version) -> Option<u64> {
     let pre = v.pre.as_str();
     if pre.is_empty() {
@@ -115,6 +149,8 @@ fn fix_num(v: &Version) -> Option<u64> {
 }
 
 /// 读取界面语言，用于更新对话框文案
+///
+/// @author chiangyang
 fn is_english(app: &AppHandle) -> bool {
     app.try_state::<crate::app_state::AppState>()
         .and_then(|st| {
@@ -133,12 +169,16 @@ fn is_english(app: &AppHandle) -> bool {
 }
 
 /// 手动检查：检查 → 有新版本则弹原生对话框询问 → 同意后下载安装
+///
+/// @author chiangyang
 #[tauri::command]
 pub async fn update_check(app: AppHandle) -> AppResult<()> {
     run_check(app).await.map_err(interr)
 }
 
 /// 直接下载（不经过对话框）
+///
+/// @author chiangyang
 #[tauri::command]
 pub async fn update_download(app: AppHandle) -> AppResult<()> {
     let state = app.state::<UpdaterState>();
@@ -151,6 +191,8 @@ pub async fn update_download(app: AppHandle) -> AppResult<()> {
 }
 
 /// 安装已下载的更新：本实现里安装与下载合并完成，此命令语义为「重启以生效」
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn update_install(app: AppHandle) {
     app.restart();
@@ -158,6 +200,8 @@ pub fn update_install(app: AppHandle) {
 
 /// 「保存并重启」握手回执：渲染层保存结束后调用（ok=false 时仍重启——
 /// 安装包已就位，用户放弃保存的语义是「不要因此卡住更新」）
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn update_save_result(app: AppHandle, ok: bool) {
     if let Some(state) = app.try_state::<UpdaterState>() {
@@ -169,11 +213,16 @@ pub fn update_save_result(app: AppHandle, ok: bool) {
     }
 }
 
+/// 把更新流程里的字符串错误收敛为 `ErrorCode::InternalError`。
+///
+/// @author chiangyang
 fn interr(msg: impl Into<String>) -> AppError {
     AppError::new(ErrorCode::InternalError, msg.into())
 }
 
 /// 启动 5 秒后自动检查
+///
+/// @author chiangyang
 pub fn schedule_auto_check(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -192,6 +241,8 @@ pub fn schedule_auto_check(app: AppHandle) {
 }
 
 /// 检查并（用户同意后）下载安装
+///
+/// @author chiangyang
 async fn run_check(app: AppHandle) -> Result<(), String> {
     let state = app.state::<UpdaterState>();
     if state.busy.swap(true, Ordering::SeqCst) {
@@ -202,6 +253,10 @@ async fn run_check(app: AppHandle) -> Result<(), String> {
     outcome
 }
 
+/// 检查流程的主体（手动与自动共用）：公钥未配置时回报提示并返回；否则依次发 checking → 查询远端 →
+/// not-available / available，有新版本时弹原生对话框，用户同意后在回调里另起任务下载安装。
+///
+/// @author chiangyang
 async fn check_inner(app: AppHandle) -> Result<(), String> {
     if configured_pubkey(&app).is_none() {
         emit_error(&app, NO_PUBKEY_HINT);
@@ -263,6 +318,7 @@ async fn check_inner(app: AppHandle) -> Result<(), String> {
     };
 
     let app_for_dialog = app.clone();
+    // show 的回调不能 await：同意后在独立任务里下载安装，并由该任务自己占用 / 释放 busy 闸
     app.dialog()
         .message(message)
         .title(title)
@@ -280,6 +336,9 @@ async fn check_inner(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 下载安装并自行串行占用 busy 闸：闸已被占用时直接返回错误，结束后释放。
+///
+/// @author chiangyang
 async fn download_and_install_with_guard(app: AppHandle) -> Result<(), String> {
     {
         let state = app.state::<UpdaterState>();
@@ -295,6 +354,8 @@ async fn download_and_install_with_guard(app: AppHandle) -> Result<(), String> {
 }
 
 /// 下载 + 安装 + 保存握手 + 重启
+///
+/// @author chiangyang
 async fn download_and_install(app: AppHandle) -> Result<(), String> {
     if configured_pubkey(&app).is_none() {
         emit_error(&app, NO_PUBKEY_HINT);
@@ -329,10 +390,12 @@ async fn download_and_install(app: AppHandle) -> Result<(), String> {
         .download_and_install(
             move |chunk_len, content_len| {
                 downloaded += chunk_len as u64;
+                // 响应未给出总长度时算不出百分比，跳过进度事件
                 let Some(total) = content_len.filter(|t| *t > 0) else {
                     return;
                 };
                 let pct = ((downloaded as f64 / total as f64) * 100.0).round() as i64;
+                // 只在整数百分比变化时发射，避免每个 chunk 都打一条事件
                 if pct != last_percent {
                     last_percent = pct;
                     let _ = progress_app.emit(
@@ -357,6 +420,8 @@ async fn download_and_install(app: AppHandle) -> Result<(), String> {
 }
 
 /// 「保存并重启」握手：发事件 → 等回执 → 超时放行
+///
+/// @author chiangyang
 async fn wait_renderer_saved(app: &AppHandle) {
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     let stored = app.try_state::<UpdaterState>().and_then(|state| {
@@ -365,6 +430,7 @@ async fn wait_renderer_saved(app: &AppHandle) {
         })
     });
     if stored.is_none() {
+        // 拿不到状态或回执通道锁中毒：不等回执，直接放行重启
         return;
     }
     let _ = app.emit(SAVE_REQUEST_EVENT, ());

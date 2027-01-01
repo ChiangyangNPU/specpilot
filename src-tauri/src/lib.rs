@@ -1,4 +1,6 @@
 //! SpecPilot —— 个人研发工作台（Tauri 2 后端入口）。
+//!
+//! @author chiangyang
 
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -6,6 +8,8 @@ use std::time::Instant;
 use tauri::Manager;
 
 /// 进程启动时刻（供冷启动打点命令 report_ready 计算耗时）
+///
+/// @author chiangyang
 pub static APP_START: OnceLock<Instant> = OnceLock::new();
 
 pub mod agent;
@@ -27,6 +31,10 @@ pub mod updater;
 pub mod window;
 pub mod workspace;
 
+/// 读取持久化的「启动时自动检查更新」开关（`app_settings.general.autoCheckUpdate`）；
+/// 未设置或解析失败时视为关闭。
+///
+/// @author chiangyang
 fn initial_auto_check_update(state: &app_state::AppState) -> bool {
     state
         .store
@@ -42,6 +50,11 @@ fn initial_auto_check_update(state: &app_state::AppState) -> bool {
         .unwrap_or(false)
 }
 
+/// 装配并启动 Tauri 应用：记录启动时刻 → 初始化日志与 `AppState` → 注册插件（dialog / opener / updater）
+/// → 创建主窗口、安排自动更新检查 → 注册全部 command → 进入事件循环。
+/// 收到退出事件时终止全部终端进程并取消所有活动运行，避免残留。
+///
+/// @author chiangyang
 pub fn run() {
     let _ = APP_START.set(Instant::now());
     let boot_data_dir = app_state::default_data_dir();

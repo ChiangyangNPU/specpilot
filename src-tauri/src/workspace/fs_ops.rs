@@ -1,4 +1,6 @@
 //! 文件读写与边界：2MB 上限、二进制检测、EOL 保留、mtime 冲突检测、语言识别。
+//!
+//! @author chiangyang
 
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -9,18 +11,30 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::platform::eol::{apply_eol, detect_eol, to_lf, Eol};
 use crate::platform::paths::resolve_in_project;
 
+/// 可读写文件的大小上限（2MB）。
+///
+/// @author chiangyang
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
+/// 读取到的文件内容及其元信息。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileContent {
     pub path: String,
     pub content: String,
+    /// 原文件的换行风格（`content` 已归一为 LF）。
     pub eol: Eol,
+    /// 文件修改时间（Unix 毫秒时间戳），用于写入冲突检测。
     pub mtime_ms: u64,
     pub language: String,
+    /// 是否只读打开（由调用方传入）。
     pub read_only: bool,
 }
 
+/// 按扩展名推断编辑器语言标识（未知扩展名返回 `plaintext`）。
+///
+/// @author chiangyang
 pub fn language_for(path: &str) -> String {
     let ext = Path::new(path)
         .extension()
@@ -46,6 +60,9 @@ pub fn language_for(path: &str) -> String {
     lang.to_string()
 }
 
+/// 从文件元信息提取修改时间（Unix 毫秒时间戳）；不可用时返回 0。
+///
+/// @author chiangyang
 fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
     meta.modified()
         .ok()
@@ -55,6 +72,8 @@ fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
 }
 
 /// 读取文件：越界拒绝、>2MB 拒绝、二进制拒绝、换行归一为 LF（保留原 eol 元信息）。
+///
+/// @author chiangyang
 pub fn read_file(root: &Path, rel: &str, read_only: bool) -> AppResult<FileContent> {
     let path = resolve_in_project(root, rel)?;
     let meta = std::fs::metadata(&path)
@@ -88,11 +107,16 @@ pub fn read_file(root: &Path, rel: &str, read_only: bool) -> AppResult<FileConte
     })
 }
 
+/// 读取路径当前修改时间（Unix 毫秒时间戳）。
+///
+/// @author chiangyang
 fn file_mtime(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|m| mtime_ms(&m))
 }
 
 /// 写回文件：保留原文件换行风格（新文件跟随平台）；`expected_mtime_ms` 不一致 → FILE_MODIFIED_ON_DISK。
+///
+/// @author chiangyang
 pub fn write_file(
     root: &Path,
     rel: &str,
@@ -116,6 +140,7 @@ pub fn write_file(
 
     let eol = if existing {
         let raw = std::fs::read_to_string(&path).unwrap_or_default();
+        // 混合换行无法原样保留，写回时统一为平台默认风格
         match detect_eol(&raw) {
             Eol::Mixed => Eol::platform_default(),
             e => e,

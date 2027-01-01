@@ -1,5 +1,7 @@
 //! 流水线 RunActor：把引擎 Effect 接到真实副作用（Agent 子进程、命令执行、门禁评估、
 //! 检查点事件、事件推送与持久化）。每个运行一个 tokio 任务，外部命令经 mpsc 进入。
+//!
+//! @author chiangyang
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,31 +31,50 @@ use crate::pipeline::template::{render, ProjectCommands, TemplateContext};
 use crate::platform::cli_find::{cli_name, find_cli};
 use crate::platform::env::{build_agent_env, build_base_env, current_env};
 
+/// 单次运行的 actor 上下文：应用句柄、项目 / skill / 数据路径、agent 配置，以及跨阶段共享的会话表与取消槽位。
+///
+/// @author chiangyang
 #[derive(Clone)]
 pub struct ActorContext {
     pub app: AppHandle,
+    /// 共享应用状态（store、活动运行表等）。
     pub handle: AppHandleState,
     pub run_id: String,
     pub project_id: i64,
     pub project_root: PathBuf,
     pub project_name: String,
+    /// skill 目录：`{{skill:<rel>}}` 的根。
     pub skill_dir: PathBuf,
+    /// 应用数据目录：agent 准备产物与运行隔离目录的根。
     pub data_dir: PathBuf,
+    /// 是否在 git worktree 中运行；为真时阶段产物通过后自动快照提交。
     pub worktree: bool,
+    /// agent 标识（`claude` / `codex` / `deepseek`），决定 CLI 名、参数构造与输出解析。
     pub agent_id: String,
     pub model: Option<String>,
+    /// agent 权限模式（透传给 CLI，如 `full_auto`）。
     pub permission: String,
     pub requirement: String,
+    /// 阶段 id → 上次会话 id，供带反馈重入或 `reuse:<id>` 续接会话。
     pub sessions: Arc<Mutex<HashMap<String, String>>>,
+    /// 当前 agent 子进程的取消标志槽位；`Effect::StopAgent` 置位其中的标志。
     pub cancel_slot: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// 逐任务验证失败计数：键为 `<阶段 id>:<任务 id>`。
     pub task_fail_counts: Arc<Mutex<HashMap<String, u32>>>,
+    /// 向运行主循环回送 `RunCommand` 的通道。
     pub tx: UnboundedSender<RunCommand>,
 }
 
+/// 本地日期 `YYYY-MM-DD`，供 `{{run.date}}` 使用。
+///
+/// @author chiangyang
 fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
+/// 运行状态的 snake_case 文本（与 `RunStatus` 的 serde 表示一致），用于存储与事件载荷。
+///
+/// @author chiangyang
 fn status_str(s: RunStatus) -> &'static str {
     match s {
         RunStatus::Queued => "queued",
@@ -69,6 +90,8 @@ fn status_str(s: RunStatus) -> &'static str {
 }
 
 /// 构造推送给前端的 run 载荷。
+///
+/// @author chiangyang
 pub fn run_payload(def: &PipelineDefinition, state: &RunState) -> Value {
     let stages: Vec<Value> = def
         .stages
@@ -106,6 +129,9 @@ pub fn run_payload(def: &PipelineDefinition, state: &RunState) -> Value {
     })
 }
 
+/// 把完整 `RunState` 序列化后写入 store 的 run 记录（任何失败均静默）。
+///
+/// @author chiangyang
 fn persist_state(handle: &AppHandleState, state: &RunState) {
     let json = serde_json::to_string(state).unwrap_or_else(|_| "{}".to_string());
     if let Ok(store) = handle.store.lock() {
@@ -113,6 +139,9 @@ fn persist_state(handle: &AppHandleState, state: &RunState) {
     }
 }
 
+/// 推送 `RUN_UPDATED` 事件，载荷为 `{"run": run_payload}`。
+///
+/// @author chiangyang
 fn emit_run(ctx: &ActorContext, def: &PipelineDefinition, state: &RunState) {
     let _ = crate::events::emit_run(
         &ctx.app,
@@ -122,10 +151,16 @@ fn emit_run(ctx: &ActorContext, def: &PipelineDefinition, state: &RunState) {
     );
 }
 
+/// 把阶段结果包装为 `RunCommand::Outcome` 回送主循环。
+///
+/// @author chiangyang
 fn send_outcome(ctx: &ActorContext, outcome: StageOutcome) {
     let _ = ctx.tx.send(RunCommand::Outcome(outcome));
 }
 
+/// 读取当前项目的 store 行；锁失败或项目不存在时为 `None`。
+///
+/// @author chiangyang
 fn project_row(ctx: &ActorContext) -> Option<crate::store::ProjectRow> {
     ctx.handle
         .store
@@ -134,6 +169,9 @@ fn project_row(ctx: &ActorContext) -> Option<crate::store::ProjectRow> {
         .and_then(|s| s.get_project(ctx.project_id).ok().flatten())
 }
 
+/// 从项目配置取出 build / lint / test 命令；空白字符串视为未配置。
+///
+/// @author chiangyang
 fn project_commands(ctx: &ActorContext) -> ProjectCommands {
     match project_row(ctx) {
         Some(row) => ProjectCommands {
@@ -145,6 +183,9 @@ fn project_commands(ctx: &ActorContext) -> ProjectCommands {
     }
 }
 
+/// 取字符串末尾至多 `max_chars` 个字符；按字符而非字节截取，避免切坏 UTF-8。
+///
+/// @author chiangyang
 fn tail_text(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max_chars {
@@ -153,6 +194,10 @@ fn tail_text(s: &str, max_chars: usize) -> String {
     chars[chars.len() - max_chars..].iter().collect()
 }
 
+/// 在 `cwd` 通过系统 shell 执行命令，返回 `(退出码, stdout 与 stderr 合并的文本)`；
+/// 超时或无法执行时返回 `Err`（文本信息）。
+///
+/// @author chiangyang
 async fn run_shell_command(
     cmd: &str,
     cwd: &Path,
@@ -172,6 +217,8 @@ async fn run_shell_command(
 }
 
 /// 运行级主循环：收到 RunCommand → 引擎状态转换 → 持久化 → 推送事件 → 执行 Effect。
+///
+/// @author chiangyang
 pub async fn run_actor(
     ctx: ActorContext,
     def: PipelineDefinition,
@@ -181,6 +228,7 @@ pub async fn run_actor(
     let mut state = initial;
     loop {
         let Some(cmd) = rx.recv().await else { break };
+        // 转换前记下刚通过的阶段：转换后 current 已前移，无法再从状态得知是哪个阶段产出了文件
         let passed_stage: Option<String> =
             if matches!(&cmd, RunCommand::Outcome(StageOutcome::Passed)) {
                 state.current.map(|i| def.stages[i].id.clone())
@@ -223,6 +271,9 @@ pub async fn run_actor(
     }
 }
 
+/// 依次执行引擎产出的 Effect；阶段执行类 Effect 放入独立 tokio 任务，不阻塞主循环。
+///
+/// @author chiangyang
 async fn execute_effects(
     ctx: &ActorContext,
     def: &PipelineDefinition,
@@ -230,6 +281,7 @@ async fn execute_effects(
     effects: Vec<Effect>,
 ) {
     for effect in effects {
+        // StartStage / RunTaskCheck 可能耗时很久，放入独立任务以便主循环继续接收 Cancel 等命令
         match effect {
             Effect::StartStage {
                 stage_id,
@@ -282,6 +334,9 @@ async fn execute_effects(
     }
 }
 
+/// 阶段执行入口：先检查 `when` 条件（不满足则跳过），再按 kind 分派到门禁 / 命令 / agent 执行。
+///
+/// @author chiangyang
 async fn start_stage(
     ctx: ActorContext,
     def: PipelineDefinition,
@@ -310,14 +365,20 @@ async fn start_stage(
     }
 }
 
+/// 门禁阶段：按 preset 取规格（`gates.required_files` 可覆盖必需文件），评估后写入 store、推送事件，
+/// 并按结果回传 `Passed` 或 `Failed`（附问题列表）。
+///
+/// @author chiangyang
 async fn run_gate_stage(ctx: ActorContext, state: RunState, stage: Stage, attempt: u32) {
     let gate_name = stage.gate.clone().unwrap_or_else(|| "gate1".into());
+    // 未知 preset 退化为默认空规格（除后续的必需文件覆盖外无任何规则）
     let mut spec = spec_for_preset(&gate_name).unwrap_or_else(|| GateSpec {
         id: gate_name.clone(),
         ..Default::default()
     });
     if let Some(g) = &stage.gates {
         if let Some(files) = &g.required_files {
+            // TOML 中带 docs/ 前缀书写，而门禁评估以 docs 目录为基准，故去掉前缀
             spec.required_files = files
                 .iter()
                 .map(|f| f.trim_start_matches("docs/").to_string())
@@ -367,6 +428,9 @@ async fn run_gate_stage(ctx: ActorContext, state: RunState, stage: Stage, attemp
     }
 }
 
+/// 命令阶段：渲染命令模板并在项目根执行，写入命令运行记录、推送输出 / 结束事件；退出码 0 为通过。
+///
+/// @author chiangyang
 async fn run_command_stage(ctx: ActorContext, stage: Stage, attempt: u32) {
     let cmd_tpl = stage.command.clone().unwrap_or_default();
     let pcmds = project_commands(&ctx);
@@ -393,6 +457,7 @@ async fn run_command_stage(ctx: ActorContext, stage: Stage, attempt: u32) {
         }
     };
     let cwd = ctx.project_root.to_string_lossy().to_string();
+    // 命令未配置（渲染后为空）：仍落一条记录，并按 COMMAND_NOT_CONFIGURED 跳过而非失败
     if rendered.is_empty() {
         if let Ok(store) = ctx.handle.store.lock() {
             if let Ok(id) = store.insert_command_run(&ctx.run_id, &stage.id, "", &cwd) {
@@ -465,20 +530,34 @@ async fn run_command_stage(ctx: ActorContext, stage: Stage, attempt: u32) {
             send_outcome(&ctx, StageOutcome::Failed(format!("命令执行失败：{e}")));
         }
     }
+    // attempt 暂未写入命令运行记录
     let _ = attempt;
 }
 
 /// 读取 agent 输出并驱动一次回合；返回 (累积文本, fatal_error, completed, session_id, cancelled)。
+///
+/// @author chiangyang
 struct AgentRunResult {
+    /// 累积的正文增量（仅 `Text` 种类，不含推理文本）。
     text: String,
+    /// 致命错误事件：`(code, message)`。
     fatal_error: Option<(String, String)>,
+    /// 是否收到 agent 的 Completed 事件。
     completed: bool,
+    /// agent 上报的会话 id，供后续续接。
     session_id: Option<String>,
+    /// 是否被取消标志终止。
     cancelled: bool,
+    /// 子进程退出状态是否为成功。
     exit_ok: bool,
+    /// stderr 文本（仅保留前 8KB）。
     stderr: String,
 }
 
+/// 启动 agent 子进程跑完一个回合：定位 CLI、构造参数、经 stdin 送入提示词、逐行解析 stdout 事件并推送给前端，
+/// 结束后等待进程退出并汇总为 `AgentRunResult`。CLI 未找到 / 准备失败 / spawn 失败时返回 `Err`。
+///
+/// @author chiangyang
 async fn spawn_and_collect(
     ctx: &ActorContext,
     stage_id: &str,
@@ -488,6 +567,7 @@ async fn spawn_and_collect(
 ) -> Result<AgentRunResult, String> {
     let exe = find_cli(cli_name(&ctx.agent_id), None)
         .ok_or_else(|| format!("agent CLI 未找到：{}", ctx.agent_id))?;
+    // 预生成新会话 id（仅 claude 分支的 `--session-id` 使用）；实际会话 id 以 agent 上报的 SessionStarted 为准
     let new_sid = uuid::Uuid::new_v4().to_string();
     let dsh_patch = prepare(&ctx.agent_id, &ctx.data_dir, ctx.model.as_deref())?;
     let args = build_args(
@@ -507,6 +587,7 @@ async fn spawn_and_collect(
     let stderr = child.stderr().take();
     let child = Arc::new(tokio::sync::Mutex::new(child));
     let cancel_flag = Arc::new(AtomicBool::new(false));
+    // 登记到取消槽位：引擎的 Effect::StopAgent 会置位该标志
     if let Ok(mut slot) = ctx.cancel_slot.lock() {
         *slot = Some(cancel_flag.clone());
     }
@@ -526,12 +607,14 @@ async fn spawn_and_collect(
         })
     };
 
+    // 提示词经 stdin 写入后关闭，而非作为命令行参数传递
     if let Some(mut sin) = stdin.take() {
         let _ = sin.write_all(prompt.as_bytes()).await;
         let _ = sin.write_all(b"\n").await;
         let _ = sin.shutdown().await;
     }
 
+    // stderr 单独收集并限 8KB：仅用于鉴权失败识别与非零退出诊断，不需完整保留
     let stderr_task = tokio::spawn(async move {
         let mut buf = String::new();
         if let Some(se) = stderr {
@@ -553,6 +636,7 @@ async fn spawn_and_collect(
     let mut fatal_error: Option<(String, String)> = None;
     let mut session_id: Option<String> = None;
     let app_handle = ctx.app.clone();
+    // 前端按 `run:<运行 id>:<阶段 id>` 归并 agent 事件流
     let session_key = format!("run:{}:{}", ctx.run_id, stage_id);
 
     if let Some(so) = stdout {
@@ -560,10 +644,12 @@ async fn spawn_and_collect(
         let mut line = String::new();
         loop {
             line.clear();
+            // EOF 或读错误即结束读循环
             match reader.read_line(&mut line).await {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
+            // 取消后不再处理剩余输出（进程由看门狗杀掉，随后以 EOF 结束）
             if cancel_flag.load(Ordering::SeqCst) {
                 break;
             }
@@ -617,6 +703,10 @@ async fn spawn_and_collect(
     })
 }
 
+/// 为 `context_dir` 隔离准备输入目录：把 `stage.inputs` 从项目拷入 `<data_dir>/runs/<run>/ctx/<stage>/`，
+/// 并写入 `stage_inputs` 事件（含缺失与可选标记）。返回该目录路径。
+///
+/// @author chiangyang
 fn prepare_context_dir(ctx: &ActorContext, stage: &Stage) -> Result<PathBuf, String> {
     let dir = ctx
         .data_dir
@@ -627,6 +717,7 @@ fn prepare_context_dir(ctx: &ActorContext, stage: &Stage) -> Result<PathBuf, Str
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
     for inp in &stage.inputs {
+        // 输入以 `?` 结尾表示可选：缺失只标记 optionalMissing，不算错误
         let optional = inp.ends_with('?');
         let rel = inp.trim_end_matches('?');
         let src = ctx.project_root.join(rel);
@@ -654,6 +745,9 @@ fn prepare_context_dir(ctx: &ActorContext, stage: &Stage) -> Result<PathBuf, Str
     Ok(dir)
 }
 
+/// 隔离回合结束后，把阶段声明且实际生成的输出从隔离目录拷回项目；返回成功拷回的输出路径。
+///
+/// @author chiangyang
 fn copy_outputs_back(ctx: &ActorContext, stage: &Stage, dir: &Path) -> Vec<String> {
     let mut copied = Vec::new();
     for out in &stage.outputs {
@@ -671,6 +765,9 @@ fn copy_outputs_back(ctx: &ActorContext, stage: &Stage, dir: &Path) -> Vec<Strin
     copied
 }
 
+/// 渲染阶段提示词模板，并包裹阶段头（名称 / 编号 / 尝试次数）、产出清单与状态块收尾契约；有反馈时追加修复指令段。
+///
+/// @author chiangyang
 fn build_prompt(
     ctx: &ActorContext,
     stage: &Stage,
@@ -691,6 +788,7 @@ fn build_prompt(
         case_ids: "",
     };
     let body = render(stage.prompt.as_deref().unwrap_or(""), &tctx).map_err(|e| e.message)?;
+    // 提示词 = 阶段头 + 产出清单 + 收尾契约（状态块格式）+ 规则正文（模板渲染结果）
     let mut prompt = format!(
         "[阶段] {}（阶段 {}，第 {} 次尝试）\n[任务] 产出：{}\n[收尾契约] 最后一条消息必须以状态块结束：\n<<<SPECPILOT_STATUS\nSTATUS: DONE\nSUMMARY: 一句话\n>>>\n（如需澄清用 STATUS: NEED_INPUT 加 QUESTIONS 行；逐任务阶段用 STATUS: TASK_DONE 加 TASK: <任务ID>）\n\n[规则]\n{}\n",
         stage.name,
@@ -705,6 +803,10 @@ fn build_prompt(
     Ok(prompt)
 }
 
+/// agent / review 阶段的一个回合：构造提示词 → 决定续接会话 → 必要时准备隔离目录 → 运行 →
+/// 把状态块映射为 `StageOutcome`（无状态块时按完成事件与产物存在性兜底）。
+///
+/// @author chiangyang
 async fn run_agent_stage(ctx: ActorContext, stage: Stage, attempt: u32, feedback: Option<String>) {
     let prompt = match build_prompt(&ctx, &stage, attempt, feedback.as_deref()) {
         Ok(p) => p,
@@ -713,6 +815,7 @@ async fn run_agent_stage(ctx: ActorContext, stage: Stage, attempt: u32, feedback
             return;
         }
     };
+    // 续接会话的来源：带反馈重入时沿用本阶段上次会话；否则按 session = reuse:<id> 复用更早 agent 阶段的会话
     let resume_sid: Option<String> = {
         let sessions = ctx.sessions.lock().unwrap();
         let by_feedback = if feedback.is_some() {
@@ -837,6 +940,10 @@ async fn run_agent_stage(ctx: ActorContext, stage: Stage, attempt: u32, feedback
     send_outcome(&ctx, outcome);
 }
 
+/// 逐任务机械验证：对刚完成的任务运行项目命令；全部通过则让 Agent 续同一会话继续下一任务；
+/// 失败则在 `per_task.max_fix_rounds` 内让 Agent 修复并再次验证（递归），超限回传阶段失败。
+///
+/// @author chiangyang
 async fn run_task_check(
     ctx: ActorContext,
     def: PipelineDefinition,
@@ -849,6 +956,7 @@ async fn run_task_check(
     };
     let per_task = stage.per_task.clone();
     let mut failures: Vec<String> = Vec::new();
+    // 未配置 per_task.commands 时默认跑 build / lint / test；项目未配置的命令键跳过
     let keys: Vec<String> = per_task
         .as_ref()
         .map(|p| p.commands.clone())
@@ -917,6 +1025,7 @@ async fn run_task_check(
             Err(e) => send_outcome(&ctx, StageOutcome::Failed(e)),
         }
     } else {
+        // 按「阶段:任务」累计失败次数；本次失败仍在上限内才允许再修复一轮
         let key = format!("{stage_id}:{task_id}");
         let used = {
             let mut counts = ctx.task_fail_counts.lock().unwrap();
@@ -994,6 +1103,9 @@ async fn run_task_check(
     }
 }
 
+/// 从状态中取阶段当前的进入次数，缺省 1（用于提示词中的尝试次数）。
+///
+/// @author chiangyang
 fn current_attempt(state: &RunState, stage_id: &str) -> u32 {
     state
         .stages
@@ -1004,6 +1116,9 @@ fn current_attempt(state: &RunState, stage_id: &str) -> u32 {
 }
 
 /// 解析检查点摘要来源：`doc:<path>#<keyword>`（任意级别）或 `doc:<path>@<level>:<keyword>`（限定标题级别）。
+/// 返回 `(章节 Markdown, 是否缺失)`；来源不带 `doc:` 前缀、文件不存在或未匹配到章节时为 `(空串, true)`。
+///
+/// @author chiangyang
 pub fn resolve_summary_source(project_root: &Path, from: &str) -> (String, bool) {
     let Some(rest) = from.strip_prefix("doc:") else {
         return (String::new(), true);
@@ -1015,6 +1130,7 @@ pub fn resolve_summary_source(project_root: &Path, from: &str) -> (String, bool)
             Some((lvl, kw)) if lvl.parse::<u8>().is_ok() => {
                 (p.to_string(), lvl.parse::<u8>().ok(), kw.to_string())
             }
+            // 带 @ 但不是 @<级别>:<关键字> 的合法形式：整体当作路径且无关键字，随后按缺失处理
             _ => (rest.to_string(), None, String::new()),
         }
     } else if let Some((p, kw)) = rest.split_once('#') {
@@ -1038,6 +1154,9 @@ pub fn resolve_summary_source(project_root: &Path, from: &str) -> (String, bool)
     }
 }
 
+/// 组装检查点事件载荷：文档路径、摘要块、可用动作（confirm / 打回目标 / 接受 BLOCKED）与 BLOCKED 用例清单。
+///
+/// @author chiangyang
 fn build_checkpoint_payload(
     ctx: &ActorContext,
     def: &PipelineDefinition,
@@ -1073,6 +1192,7 @@ fn build_checkpoint_payload(
     }
 
     let mut blocked: Vec<Value> = Vec::new();
+    // BLOCKED 清单取自测试报告的 BLOCKED 表，列序：用例 ID | 受影响需求 | 阻塞原因 | 解除条件 | 处置
     if stage.map(|s| s.accept_blocked).unwrap_or(false) {
         let file = ctx.project_root.join("docs/06-test-report.md");
         if let Ok(text) = std::fs::read_to_string(&file) {
@@ -1085,6 +1205,7 @@ fn build_checkpoint_payload(
                     let handled = blocked_handled(&disposition);
                     let reason = r.get(2).cloned().unwrap_or_default();
                     let unblock = r.get(3).cloned().unwrap_or_default();
+                    // 去掉受影响需求列末尾残留的左括号
                     let affected = r
                         .get(1)
                         .cloned()
@@ -1117,6 +1238,8 @@ fn build_checkpoint_payload(
 }
 
 /// 仅测试用的辅助：错误码常量避免 unused 导入警告。
+///
+/// @author chiangyang
 #[allow(dead_code)]
 fn _doc_prefix() -> &'static str {
     DOC_BLOCKED_ACCEPTED_PREFIX

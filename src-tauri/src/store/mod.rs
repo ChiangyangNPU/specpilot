@@ -1,4 +1,6 @@
 //! SQLite 存储层：项目、设置（最小可用切片；其余表按 02-design 6.2 在后续任务补齐）。
+//!
+//! @author chiangyang
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,39 +10,73 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult, ErrorCode};
 
+/// `projects` 表行：一个打开过的项目目录。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectRow {
+    /// 自增主键。
     pub id: i64,
+    /// 项目根目录路径，全表唯一；`upsert_project` 以它作为冲突键。
     pub path: String,
+    /// 显示名称。
     pub name: String,
+    /// 最近打开时间，Unix 毫秒；`upsert_project` 保证其全局单调递增以稳定排序。
     pub last_opened_at: Option<i64>,
+    /// 构建命令；未配置为 `None`。
     pub commands_build: Option<String>,
+    /// lint 命令；未配置为 `None`。
     pub commands_lint: Option<String>,
+    /// 测试命令；未配置为 `None`。
     pub commands_test: Option<String>,
 }
 
+/// `chat_sessions` 表行：一个对话会话。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatSessionRow {
+    /// 主键，UUID v4 字符串（由 `create_session` 生成）。
     pub id: String,
+    /// 所属项目，对应 `projects.id`。
     pub project_id: i64,
+    /// 使用的 agent 标识（如 `claude` / `codex` / `deepseek`）。
     pub agent_id: String,
+    /// CLI 侧的会话 ID，供续聊时回传；首轮对话前为 `None`。
     pub cli_session_id: Option<String>,
+    /// 会话标题。
     pub title: String,
+    /// 创建时间，Unix 毫秒。
     pub created_at: i64,
 }
 
+/// `chat_messages` 表行：会话中的一条消息。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessageRow {
+    /// 自增主键。
     pub id: i64,
+    /// 所属会话，对应 `chat_sessions.id`。
     pub session_id: String,
+    /// 角色：`user` / `assistant`。
     pub role: String,
+    /// 消息正文。
     pub content: String,
+    /// 状态：`pending` / `streaming` 进行中，`done` / `stopped` 已结束，`error` 失败。
     pub status: String,
+    /// 失败时的错误码（如 `INTERRUPTED` / `AGENT_NOT_FOUND`），其余为 `None`。
     pub error_code: Option<String>,
+    /// 预留列：产生该消息的 agent 进程运行 ID；现有写入路径均不填充，读出为 `None`。
     pub process_run_id: Option<String>,
+    /// 创建时间，Unix 毫秒。
     pub created_at: i64,
 }
 
+/// 全部建表语句（幂等 `IF NOT EXISTS`），`Store::open` / `open_in_memory` 时执行。
+/// 各表时间列（`*_at` / `ts`）一律存 Unix 毫秒，`duration_ms` 存耗时毫秒。
+///
+/// @author chiangyang
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -121,6 +157,9 @@ CREATE TABLE IF NOT EXISTS command_runs (
 );
 "#;
 
+/// 当前 Unix 毫秒时间戳；系统时钟早于 1970 时返回 0。
+///
+/// @author chiangyang
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -128,21 +167,31 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// SQLite 存储句柄：独占一个连接，调用方用互斥锁串行化访问。
+///
+/// @author chiangyang
 pub struct Store {
+    /// 底层连接；打开时已尽量设为 WAL 并带 5 秒 busy_timeout。
     conn: Connection,
 }
 
 impl Store {
+    /// 打开（或新建）指定路径的数据库：自动创建父目录，库文件损坏时先备份再重建，
+    /// 最后执行 `SCHEMA` 建表。父目录创建、连接或建表失败时返回错误。
+    ///
+    /// @author chiangyang
     pub fn open(db_path: &Path) -> AppResult<Self> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         // 损坏检测：quick_check 失败 → 备份原文件为 .bak-<ts> 后重建新库（不清空原文件）
         if db_path.exists() {
+            // 打不开或 quick_check 结果不为 ok 都视为损坏
             let check = Connection::open(db_path)
                 .and_then(|c| c.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)));
             let ok = matches!(&check, Ok(s) if s == "ok");
             if !ok {
+                // 原文件改名保留以便人工找回，WAL / SHM 伴随文件一并清掉
                 let backup = db_path.with_extension(format!("db.bak-{}", now_ms()));
                 let _ = std::fs::rename(db_path, &backup);
                 let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
@@ -150,18 +199,25 @@ impl Store {
             }
         }
         let conn = Connection::open(db_path).map_err(db_err)?;
+        // PRAGMA 设置失败可容忍（如文件系统不支持 WAL），不阻断启动
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
         conn.execute_batch(SCHEMA).map_err(db_err)?;
         Ok(Self { conn })
     }
 
+    /// 打开内存数据库并建表：不做损坏检测与 PRAGMA 设置，供单测使用。
+    ///
+    /// @author chiangyang
     pub fn open_in_memory() -> AppResult<Self> {
         let conn = Connection::open_in_memory().map_err(db_err)?;
         conn.execute_batch(SCHEMA).map_err(db_err)?;
         Ok(Self { conn })
     }
 
+    /// 列出全部项目：最近打开的在前，从未打开的（`last_opened_at` 为空）排在最后。
+    ///
+    /// @author chiangyang
     pub fn list_projects(&self) -> AppResult<Vec<ProjectRow>> {
         let mut stmt = self
             .conn
@@ -187,6 +243,9 @@ impl Store {
         Ok(out)
     }
 
+    /// 按 ID 取项目；不存在返回 `None`。
+    ///
+    /// @author chiangyang
     pub fn get_project(&self, id: i64) -> AppResult<Option<ProjectRow>> {
         self.conn
             .query_row(
@@ -209,6 +268,9 @@ impl Store {
     }
 
     /// 打开或加入最近项目，并更新 last_opened_at。
+    /// 返回插入或更新后的完整项目行。
+    ///
+    /// @author chiangyang
     pub fn upsert_project(&self, path: &str, name: &str) -> AppResult<ProjectRow> {
         // 单调递增：同一毫秒内连续打开也能区分先后顺序
         let prev_max: i64 = self
@@ -220,6 +282,7 @@ impl Store {
             )
             .unwrap_or(0);
         let now = now_ms().max(prev_max + 1);
+        // 以 path 为冲突键：已存在则只更新名称与打开时间，命令配置保持不变
         self.conn
             .execute(
                 "INSERT INTO projects(path, name, last_opened_at) VALUES (?1, ?2, ?3)
@@ -246,6 +309,9 @@ impl Store {
             .map_err(db_err)
     }
 
+    /// 按 ID 删除项目；项目不存在时报 `ProjectNotFound`。
+    ///
+    /// @author chiangyang
     pub fn remove_project(&self, id: i64) -> AppResult<()> {
         let changed = self
             .conn
@@ -260,6 +326,10 @@ impl Store {
         Ok(())
     }
 
+    /// 整体覆盖项目的构建 / lint / 测试命令（传 `None` 即清空该项）；
+    /// 项目不存在时报 `ProjectNotFound`。
+    ///
+    /// @author chiangyang
     pub fn set_project_commands(
         &self,
         id: i64,
@@ -283,6 +353,9 @@ impl Store {
         Ok(())
     }
 
+    /// 按键读取设置值；不存在返回 `None`。
+    ///
+    /// @author chiangyang
     pub fn get_setting(&self, key: &str) -> AppResult<Option<String>> {
         self.conn
             .query_row(
@@ -294,6 +367,9 @@ impl Store {
             .map_err(db_err)
     }
 
+    /// 按键写入设置值，已存在则覆盖。
+    ///
+    /// @author chiangyang
     pub fn set_setting(&self, key: &str, value: &str) -> AppResult<()> {
         self.conn
             .execute(
@@ -306,6 +382,9 @@ impl Store {
     }
 
     // ---------- 对话会话与消息 ----------
+    /// 新建对话会话：ID 为新生成的 UUID v4，`cli_session_id` 初始为 `None`；返回完整会话行。
+    ///
+    /// @author chiangyang
     pub fn create_session(
         &self,
         project_id: i64,
@@ -330,6 +409,9 @@ impl Store {
         })
     }
 
+    /// 列出项目的会话（创建时间倒序），每项附带该会话的消息数。
+    ///
+    /// @author chiangyang
     pub fn list_sessions(&self, project_id: i64) -> AppResult<Vec<(ChatSessionRow, i64)>> {
         let mut stmt = self
             .conn
@@ -361,6 +443,9 @@ impl Store {
         Ok(out)
     }
 
+    /// 按会话 ID 取会话；不存在返回 `None`。
+    ///
+    /// @author chiangyang
     pub fn get_session(&self, session_id: &str) -> AppResult<Option<ChatSessionRow>> {
         self.conn
             .query_row(
@@ -381,6 +466,9 @@ impl Store {
             .map_err(db_err)
     }
 
+    /// 回填 CLI 侧会话 ID，供后续续聊复用同一 CLI 会话。
+    ///
+    /// @author chiangyang
     pub fn set_cli_session_id(&self, session_id: &str, cli_session_id: &str) -> AppResult<()> {
         self.conn
             .execute(
@@ -391,6 +479,9 @@ impl Store {
         Ok(())
     }
 
+    /// 插入一条消息（`created_at` 取当前时间），返回自增 ID。
+    ///
+    /// @author chiangyang
     pub fn insert_message(
         &self,
         session_id: &str,
@@ -408,6 +499,9 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// 更新消息的正文、状态与错误码。
+    ///
+    /// @author chiangyang
     pub fn update_message(
         &self,
         message_id: i64,
@@ -424,6 +518,9 @@ impl Store {
         Ok(())
     }
 
+    /// 按插入顺序（ID 升序）列出会话的全部消息。
+    ///
+    /// @author chiangyang
     pub fn list_messages(&self, session_id: &str) -> AppResult<Vec<ChatMessageRow>> {
         let mut stmt = self
             .conn
@@ -453,6 +550,9 @@ impl Store {
         Ok(out)
     }
 
+    /// 删除会话及其全部消息；会话不存在时报 `SessionNotFound`。
+    ///
+    /// @author chiangyang
     pub fn delete_session(&self, session_id: &str) -> AppResult<()> {
         let changed = self
             .conn
@@ -477,6 +577,9 @@ impl Store {
     }
 }
 
+/// 把 rusqlite 错误统一包装为 `InternalError`（信息前缀 `db error`）。
+///
+/// @author chiangyang
 fn db_err(e: rusqlite::Error) -> AppError {
     AppError::new(ErrorCode::InternalError, format!("db error: {e}"))
 }
@@ -562,52 +665,97 @@ mod tests {
 
 // ---------- 流水线运行相关表 ----------
 
+/// `runs` 表行：一次流水线运行。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRow {
+    /// 运行 ID，字符串主键，形如 `r-<YYYYMMDD>-<短随机串>`。
     pub id: String,
+    /// 所属项目，对应 `projects.id`。
     pub project_id: i64,
+    /// 原始需求文本。
     pub requirement: String,
+    /// 运行标题；创建时未给出则取需求前 24 个字符。
     pub title: String,
+    /// 流水线定义 id（如 `specpilot`）。
     pub pipeline_id: String,
+    /// 执行的 agent 标识。
     pub agent_id: String,
+    /// 模型名；未指定为 `None`。
     pub model: Option<String>,
+    /// Agent 权限模式（如 `workspace_auto`）。
     pub permission: String,
+    /// 运行状态，取值为 `RunStatus` 的 snake_case 名（如 `queued` / `running` / `delivered`）。
     pub status: String,
+    /// 运行状态快照：流水线 `RunState` 序列化后的 JSON，其 `status` 与 `status` 列同步。
     pub state_json: String,
+    /// 创建时间，Unix 毫秒。
     pub created_at: i64,
+    /// 最近更新时间，Unix 毫秒（`update_run` 每次刷新）。
     pub updated_at: i64,
 }
 
+/// `gate_results` 表行：某次运行某阶段的一次门禁评估结果。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateResultRow {
+    /// 自增主键。
     pub id: i64,
+    /// 所属运行，对应 `runs.id`。
     pub run_id: String,
+    /// 阶段 id。
     pub stage_id: String,
+    /// 第几次进入该阶段（从 1 起，含修复重入）。
     pub attempt: i64,
+    /// 门禁 preset 名（如 `gate1` / `gate_final`），取自阶段定义的 `gate` 字段。
     pub gate_kind: String,
+    /// 是否通过；表中存 INTEGER（0 / 1），读出时转换为布尔。
     pub passed: bool,
+    /// 问题列表 JSON（`Problem` 数组）。
     pub problems_json: String,
+    /// 门禁被跳过时的原因码；实际执行了评估则为 `None`。
     pub skipped_code: Option<String>,
+    /// 写入时间，Unix 毫秒。
     pub created_at: i64,
+    /// 门禁执行耗时，毫秒。
     pub duration_ms: Option<i64>,
 }
 
+/// `command_runs` 表行：某次运行某阶段的一条命令执行记录。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandRunRow {
+    /// 自增主键。
     pub id: i64,
+    /// 所属运行，对应 `runs.id`。
     pub run_id: String,
+    /// 阶段 id。
     pub stage_id: String,
+    /// 实际执行的命令行（模板渲染后）；命令未配置时为空串。
     pub command: String,
+    /// 执行时的工作目录（项目根）。
     pub cwd: String,
+    /// 开始时间，Unix 毫秒。
     pub started_at: i64,
+    /// 结束时间，Unix 毫秒；尚未结束为 `None`。
     pub finished_at: Option<i64>,
+    /// 进程退出码；执行失败（无法启动 / 超时）或命令未配置为 `None`。
     pub exit_code: Option<i64>,
+    /// 执行耗时，毫秒。
     pub duration_ms: Option<i64>,
+    /// 跳过原因码（如命令未配置的 `COMMAND_NOT_CONFIGURED`）；正常执行为 `None`。
     pub skipped_code: Option<String>,
+    /// 合并的 stdout / stderr 输出；进程启动失败时为错误信息，命令未配置时为空串。
     pub output: String,
 }
 
 impl Store {
+    /// 插入一条运行记录（`id` 与两个时间列由调用方给定）。
+    ///
+    /// @author chiangyang
     pub fn insert_run(&self, row: &RunRow) -> AppResult<()> {
         self.conn
             .execute(
@@ -623,6 +771,9 @@ impl Store {
         Ok(())
     }
 
+    /// 更新运行的状态列与状态快照，并把 `updated_at` 刷新为当前时间；运行不存在时静默无效果。
+    ///
+    /// @author chiangyang
     pub fn update_run(&self, id: &str, status: &str, state_json: &str) -> AppResult<()> {
         self.conn
             .execute(
@@ -633,6 +784,9 @@ impl Store {
         Ok(())
     }
 
+    /// 按位置下标把查询行映射为 `RunRow`；列顺序须与各条 `SELECT` 的列表一致。
+    ///
+    /// @author chiangyang
     fn run_row_from(r: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         Ok(RunRow {
             id: r.get(0)?,
@@ -650,6 +804,9 @@ impl Store {
         })
     }
 
+    /// 按运行 ID 取运行；不存在返回 `None`。
+    ///
+    /// @author chiangyang
     pub fn get_run(&self, id: &str) -> AppResult<Option<RunRow>> {
         self.conn
             .query_row(
@@ -661,6 +818,9 @@ impl Store {
             .map_err(db_err)
     }
 
+    /// 列出项目的全部运行，按创建时间倒序。
+    ///
+    /// @author chiangyang
     pub fn list_runs(&self, project_id: i64) -> AppResult<Vec<RunRow>> {
         let mut stmt = self
             .conn
@@ -678,6 +838,9 @@ impl Store {
         Ok(out)
     }
 
+    /// 写入一条门禁结果（`created_at` 取当前时间），返回自增 ID。
+    ///
+    /// @author chiangyang
     #[allow(clippy::too_many_arguments)]
     pub fn insert_gate_result(
         &self,
@@ -700,6 +863,9 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// 按写入顺序（ID 升序）列出运行的全部门禁结果。
+    ///
+    /// @author chiangyang
     pub fn list_gate_results(&self, run_id: &str) -> AppResult<Vec<GateResultRow>> {
         let mut stmt = self
             .conn
@@ -716,6 +882,7 @@ impl Store {
                     stage_id: r.get(2)?,
                     attempt: r.get(3)?,
                     gate_kind: r.get(4)?,
+                    // SQLite 无布尔类型：passed 列存 INTEGER，非 0 即为通过
                     passed: r.get::<_, i64>(5)? != 0,
                     problems_json: r.get(6)?,
                     skipped_code: r.get(7)?,
@@ -731,6 +898,10 @@ impl Store {
         Ok(out)
     }
 
+    /// 登记一条命令执行：写入命令行与工作目录，`started_at` 取当前时间；返回自增 ID。
+    /// 结束信息（退出码、耗时、输出等）由 `finish_command_run` 回填。
+    ///
+    /// @author chiangyang
     pub fn insert_command_run(
         &self,
         run_id: &str,
@@ -747,6 +918,10 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// 回填命令执行的结束信息：`finished_at` 取当前时间，连同退出码、耗时、跳过原因码与输出
+    /// 一并写入；记录不存在时静默无效果。
+    ///
+    /// @author chiangyang
     pub fn finish_command_run(
         &self,
         id: i64,
@@ -764,6 +939,9 @@ impl Store {
         Ok(())
     }
 
+    /// 按写入顺序（ID 升序）列出运行的全部命令执行记录。
+    ///
+    /// @author chiangyang
     pub fn list_command_runs(&self, run_id: &str) -> AppResult<Vec<CommandRunRow>> {
         let mut stmt = self
             .conn
@@ -854,15 +1032,26 @@ mod run_store_tests {
     }
 }
 
+/// `run_events` 表行：运行过程中追加的一条事件（用于恢复与回放）。
+/// 表中的 `run_id` 列不映射到行结构，查询已按其过滤。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunEventRow {
+    /// 自增主键。
     pub id: i64,
+    /// 事件时间，Unix 毫秒。
     pub ts: i64,
+    /// 事件种类（如 `transition` / `checkpoint` / `stage_inputs`）。
     pub kind: String,
+    /// 事件载荷 JSON。
     pub payload_json: String,
 }
 
 impl Store {
+    /// 追加一条运行事件：`ts` 取当前时间，载荷序列化为 JSON 字符串。
+    ///
+    /// @author chiangyang
     pub fn insert_run_event(
         &self,
         run_id: &str,

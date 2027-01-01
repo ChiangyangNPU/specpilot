@@ -1,4 +1,6 @@
 //! Skill 源管理：镜像顺序拉取（Gitee → GitHub 等）、本地目录源、检查更新与版本信息。
+//!
+//! @author chiangyang
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,28 +11,43 @@ use serde_json::Value;
 use crate::platform::env::{build_base_env, current_env};
 use crate::platform::proc::without_console;
 
+/// 单个镜像源拉取/检查失败的错误记录。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MirrorError {
     pub url: String,
     pub branch: String,
+    /// 错误码（对应前端 i18n 文案）。
     pub code: String,
+    /// 错误参数（供前端 i18n 插值，如 `message`）。
     pub params: Value,
 }
 
+/// Skill 当前状态与版本信息（供前端展示）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillStatus {
+    /// 就绪状态（如 `not_ready`）。
     pub state: String,
     pub source: Option<Value>,
     pub commit: Option<String>,
+    /// 当前提交日期（`YYYY-MM-DD`）。
     pub commit_date: Option<String>,
+    /// 更新状态：`up_to_date` / `update_available` / `unknown`。
     pub update: String,
+    /// 各镜像源的失败错误列表。
     pub errors: Vec<MirrorError>,
     pub dir: Option<String>,
 }
 
 impl SkillStatus {
+    /// 构造尚未就绪的默认状态。
+    ///
+    /// @author chiangyang
     pub fn not_ready() -> Self {
         Self {
             state: "not_ready".into(),
@@ -44,9 +61,13 @@ impl SkillStatus {
     }
 }
 
+/// Skill 源配置：本地目录源或远程镜像源。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillSource {
+    /// 源类型：`local` 为本地目录源，其余按远程镜像处理。
     pub kind: String,
     #[serde(default)]
     pub url: Option<String>,
@@ -56,6 +77,9 @@ pub struct SkillSource {
     pub dir: Option<String>,
 }
 
+/// 镜像拉取成功的结果：命中的镜像与提交信息。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullResult {
     pub url: String,
@@ -64,6 +88,9 @@ pub struct PullResult {
     pub commit_date: String,
 }
 
+/// 构造并执行 git 命令（清洗环境变量、禁用交互式提示）；仅启动失败返回错误。
+///
+/// @author chiangyang
 fn git(args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String> {
     let mut cmd = without_console(Command::new("git"));
     cmd.args(args);
@@ -78,10 +105,16 @@ fn git(args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String
     cmd.output().map_err(|e| format!("git spawn failed: {e}"))
 }
 
+/// 读取命令 stdout 并去除首尾空白。
+///
+/// @author chiangyang
 fn out_text(o: &std::process::Output) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
+/// 读取命令错误输出（stderr 为空时回退到 stdout）并去除首尾空白。
+///
+/// @author chiangyang
 fn err_text(o: &std::process::Output) -> String {
     let s = String::from_utf8_lossy(&o.stderr).trim().to_string();
     if s.is_empty() {
@@ -92,10 +125,15 @@ fn err_text(o: &std::process::Output) -> String {
 }
 
 /// 本地目录源是否有效（只要求 SKILL.md 存在）。
+///
+/// @author chiangyang
 pub fn validate_local(dir: &Path) -> bool {
     dir.join("SKILL.md").is_file()
 }
 
+/// 读取仓库当前 HEAD 的完整 commit 与提交日期（`%cs`）；任一失败为 `None`。
+///
+/// @author chiangyang
 fn repo_commit_and_date(repo: &Path) -> (Option<String>, Option<String>) {
     let commit = git(&["rev-parse", "HEAD"], Some(repo))
         .ok()
@@ -110,6 +148,9 @@ fn repo_commit_and_date(repo: &Path) -> (Option<String>, Option<String>) {
     (commit, date)
 }
 
+/// 截取字符串末尾最多 `max` 个字符（用于压缩错误信息长度）。
+///
+/// @author chiangyang
 fn tail(s: &str, max: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max {
@@ -120,6 +161,8 @@ fn tail(s: &str, max: usize) -> String {
 }
 
 /// 依次尝试镜像，成功后原子替换 `dest`；全部失败返回每个镜像的错误。
+///
+/// @author chiangyang
 pub fn pull_with_mirrors(
     mirrors: &[(String, String)],
     dest: &Path,
@@ -130,6 +173,7 @@ pub fn pull_with_mirrors(
     for (url, branch) in mirrors {
         let tmp = parent.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::remove_dir_all(&tmp);
+        // 浅克隆目标分支到临时目录，并设置低速超时避免不可达镜像长时间卡住
         let clone = git(
             &[
                 "-c",
@@ -205,6 +249,8 @@ pub fn pull_with_mirrors(
 }
 
 /// 检查远端是否有新提交：返回 `("up_to_date" | "update_available", remote_commit)`。
+///
+/// @author chiangyang
 pub fn check_update_with_mirrors(
     mirrors: &[(String, String)],
     dest: &Path,
@@ -218,6 +264,7 @@ pub fn check_update_with_mirrors(
             Ok(o) if o.status.success() => {
                 let text = out_text(&o);
                 let remote = text.split_whitespace().next().map(|s| s.to_string());
+                // 本地 HEAD 与远端分支 ref 不同则提示可更新
                 let state = match (&local_commit, &remote) {
                     (Some(l), Some(r)) if l != r => "update_available",
                     _ => "up_to_date",
@@ -242,7 +289,10 @@ pub fn check_update_with_mirrors(
 }
 
 /// 把 skill 目录快照到一个独立目录（排除 `.git`），用于运行期版本锁定。
+///
+/// @author chiangyang
 pub fn snapshot_skill(src: &Path, dest: &Path) -> Result<(), String> {
+    // 递归复制目录条目（跳过 `.git`，深度上限 16 防止异常深层结构或环）
     fn copy_dir(src: &Path, dest: &Path, depth: usize) -> Result<(), String> {
         if depth > 16 {
             return Ok(());
@@ -269,6 +319,8 @@ pub fn snapshot_skill(src: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// 默认镜像（对应 settings.mirror_order 的温度默认值）。
+///
+/// @author chiangyang
 pub fn default_mirrors() -> Vec<(String, String)> {
     vec![
         (
@@ -283,6 +335,8 @@ pub fn default_mirrors() -> Vec<(String, String)> {
 }
 
 /// 解析 skill 目录：本地源优先；否则 app 数据目录下 `skills/current`。
+///
+/// @author chiangyang
 pub fn resolve_skill_dir(data_dir: &Path, source: Option<&SkillSource>) -> Option<PathBuf> {
     if let Some(SkillSource { kind, dir, .. }) = source {
         if kind == "local" {

@@ -1,4 +1,8 @@
-// zh-CN 文案（默认语言）。组件内不出现中文字面量，全部经 t() 取值。
+/**
+ * zh-CN 文案（默认语言）。组件内不出现中文字面量，全部经 t() 取值。
+ *
+ * @author chiangyang
+ */
 export const zhCN = {
   "app.name": "SpecPilot",
   "nav.sessions": "会话",
@@ -263,4 +267,9 @@ export const zhCN = {
   "settings.about.thirdParty": "第三方组件",
 } as const;
 
+/**
+ * i18n 消息键：全部文案键的联合类型（源自 `zhCN`）。
+ *
+ * @author chiangyang
+ */
 export type MessageKey = keyof typeof zhCN;

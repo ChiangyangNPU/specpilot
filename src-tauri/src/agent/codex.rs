@@ -1,24 +1,38 @@
 //! OpenAI Codex CLI（`codex exec --json`）事件行 → `AgentEvent`
 //! 同时支持 0.180 的两套事件命名：`msg.type` 与 `item.*`（02-design 4.3.4，VA-5 待录制夹具确认）。
+//!
+//! @author chiangyang
 
 use serde_json::Value;
 
 use super::event::*;
 use super::login::is_auth_error;
 
+/// codex 解析状态：当前无需跨行状态，保留以统一 `Parser` 的分派与各解析器签名。
+///
+/// @author chiangyang
 #[derive(Debug, Default)]
 pub struct CodexParseState;
 
 impl CodexParseState {
+    /// 创建空状态。
+    ///
+    /// @author chiangyang
     pub fn new() -> Self {
         Self
     }
 }
 
+/// `crate::redact::redact` 的薄包装，供解析器内统一调用。
+///
+/// @author chiangyang
 fn redact_text(s: &str) -> String {
     crate::redact::redact(s)
 }
 
+/// codex 的变更类型字串 → `FileOp`（大小写不敏感）：add / create 系为新增，delete / remove 系为删除，其余为修改。
+///
+/// @author chiangyang
 fn parse_op(s: &str) -> FileOp {
     match s.to_ascii_lowercase().as_str() {
         "add" | "create" | "created" | "added" => FileOp::Add,
@@ -27,6 +41,9 @@ fn parse_op(s: &str) -> FileOp {
     }
 }
 
+/// 把 `command` 字段统一成字符串：字符串原样返回，数组（argv 形式）用空格连接，其他类型返回空串。
+///
+/// @author chiangyang
 fn command_to_string(v: &Value) -> String {
     if let Some(s) = v.as_str() {
         return s.to_string();
@@ -41,6 +58,9 @@ fn command_to_string(v: &Value) -> String {
     String::new()
 }
 
+/// 构造终止性错误事件：消息命中鉴权模式时用 `AGENT_NOT_LOGGED_IN`，否则 `AGENT_TURN_FAILED`。
+///
+/// @author chiangyang
 fn error_event(message: &str) -> AgentEvent {
     let code = if is_auth_error(message) {
         "AGENT_NOT_LOGGED_IN"
@@ -54,6 +74,10 @@ fn error_event(message: &str) -> AgentEvent {
     }
 }
 
+/// 从 `changes` 字段提取文件变更：对象形式以键为路径，数组形式取各项的 `path`；
+/// 类型字段兼容 `type` / `kind`，缺失按 update 处理。每个变更一条 `FileChange`，共用传入的 `call_id`。
+///
+/// @author chiangyang
 fn file_changes_from_item(item: &Value, call_id: Option<String>) -> Vec<AgentEvent> {
     let mut out = Vec::new();
     let Some(changes) = item.get("changes") else {
@@ -105,6 +129,10 @@ fn file_changes_from_item(item: &Value, call_id: Option<String>) -> Vec<AgentEve
     out
 }
 
+/// 处理 `msg` 形式的事件（载荷在 `msg` 对象内或平铺在顶层）：按 `type` 映射为 `AgentEvent`。
+/// 噪声事件（token_count / task_started / task_complete）返回空，未知类型降级为 `Unknown`。
+///
+/// @author chiangyang
 fn handle_msg(msg: &Value) -> Vec<AgentEvent> {
     let ty = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match ty {
@@ -221,6 +249,11 @@ fn handle_msg(msg: &Value) -> Vec<AgentEvent> {
     }
 }
 
+/// 处理 `item.*` 形式的事件：`ev_type` 为顶层类型（`item.started` / `item.completed` 等），
+/// 同一 `command_execution` 在 started 时发射 `ToolCallStart`，其余发射 `ToolCallEnd`；
+/// 未识别的 item 类型返回空。
+///
+/// @author chiangyang
 fn handle_item(ev_type: &str, item: &Value, root: &Value) -> Vec<AgentEvent> {
     let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match item_type {
@@ -292,6 +325,8 @@ fn handle_item(ev_type: &str, item: &Value, root: &Value) -> Vec<AgentEvent> {
 }
 
 /// 解析一行 `codex exec --json` 的 JSONL 输出。
+///
+/// @author chiangyang
 pub fn parse_line(line: &str, _state: &mut CodexParseState) -> Vec<AgentEvent> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -303,6 +338,7 @@ pub fn parse_line(line: &str, _state: &mut CodexParseState) -> Vec<AgentEvent> {
         }];
     };
 
+    // 形式一：`{"msg": {...}}`，事件类型与载荷都在 msg 内
     if let Some(msg) = v.get("msg") {
         if msg.is_object() {
             return handle_msg(msg);
@@ -322,6 +358,7 @@ pub fn parse_line(line: &str, _state: &mut CodexParseState) -> Vec<AgentEvent> {
             .unwrap_or("error");
         return vec![error_event(message)];
     }
+    // 形式二：`{"type": "item.*", "item": {...}}`，item 的起止由顶层 type 区分
     if let Some(item) = v.get("item") {
         return handle_item(top_type, item, &v);
     }

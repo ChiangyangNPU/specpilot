@@ -1,4 +1,7 @@
 //! 设置 commands：get_settings / update_settings（修改即保存）。
+//! 设置持久化在 settings 表的 `app_settings` 键；agent 设置单独存于 `agent_settings`，读取时合并进来。
+//!
+//! @author chiangyang
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -7,52 +10,90 @@ use crate::app_state::AppState;
 use crate::cmd::agents::AgentSettingsDto;
 use crate::error::{AppError, AppResult, ErrorCode};
 
+/// `themePreset` 字段缺省值：`default`。
+///
+/// @author chiangyang
 fn default_preset() -> String {
     "default".to_string()
 }
 
+/// 外观设置。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceDto {
+    /// 主题：`system` / `light` / `dark`。
     pub theme: String,
+    /// 主题预设（配色）id，取值见 `THEME_PRESETS`；反序列化缺省为 `default`。
     #[serde(default = "default_preset")]
     pub theme_preset: String,
+    /// 编辑器字号，单位 px；取值 10..=20，缺省 13。
     pub editor_font_size: u32,
 }
 
+/// `themePreset` 的取值白名单；前端据此提供对应配色方案。
+///
+/// @author chiangyang
 const THEME_PRESETS: &[&str] = &["default", "sepia", "green", "glass", "liquid"];
 
+/// `autoCheckUpdate` 字段缺省值：`false`（关闭）。
+///
+/// @author chiangyang
 fn default_auto_check() -> bool {
     false
 }
 
+/// 通用设置。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneralDto {
+    /// 并发执行的流水线运行上限，取值 1..=32，缺省 3。
     pub max_parallel: u32,
+    /// 启动时是否自动检查更新；反序列化缺省为 `false`。
     #[serde(default = "default_auto_check")]
     pub auto_check_update: bool,
 }
 
+/// Skill 远程源的镜像（仓库地址 + 分支）；列表顺序即尝试顺序。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MirrorDto {
+    /// git 仓库地址。
     pub url: String,
+    /// 分支名。
     pub branch: String,
 }
 
+/// 应用设置聚合体（`get_settings` / `update_settings` 的返回体）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsDto {
+    /// 按 agent id（`claude` / `codex` / `deepseek`）索引的 agent 设置。
     pub agents: std::collections::BTreeMap<String, AgentSettingsDto>,
+    /// Skill 源配置（`SkillSource` 的 JSON，`kind` 为 `local` / `remote`）；未设置为 `None`。
     pub skill_source: Option<serde_json::Value>,
+    /// 镜像顺序；缺省 gitee 在前、github 在后。
     pub mirror_order: Vec<MirrorDto>,
+    /// 外观设置。
     pub appearance: AppearanceDto,
+    /// 通用设置。
     pub general: GeneralDto,
+    /// 界面语言：`zh-CN` / `en-US`；缺省 `zh-CN`。
     pub language: String,
 }
 
 impl Default for SettingsDto {
+    /// 出厂默认值：三个 agent 均为默认设置，gitee（master）与 github（main）两个镜像，
+    /// 并发上限 3，字号 13，语言 `zh-CN`。
+    ///
+    /// @author chiangyang
     fn default() -> Self {
         let mut agents = std::collections::BTreeMap::new();
         agents.insert("claude".into(), AgentSettingsDto::default());
@@ -85,6 +126,10 @@ impl Default for SettingsDto {
     }
 }
 
+/// 读取设置：`app_settings` 键反序列化为 `SettingsDto`（缺失或损坏时取默认值），
+/// 再用 `agent_settings` 键逐个覆盖对应 agent 的设置。
+///
+/// @author chiangyang
 fn load(state: &State<'_, AppState>) -> AppResult<SettingsDto> {
     let store = state
         .store
@@ -109,12 +154,20 @@ fn load(state: &State<'_, AppState>) -> AppResult<SettingsDto> {
     Ok(settings)
 }
 
+/// 读取全部设置（逻辑见 `load`）。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> AppResult<SettingsDto> {
     load(&state)
 }
 
 /// 局部更新：只接受 `appearance` / `general` / `mirrorOrder` / `language` / `skillSource` 键。
+/// 逐项校验取值（非法返回 `VALIDATION_FAILED`，`details.field` 指出字段），通过后整体写回
+/// `app_settings` 并返回更新后的完整设置。镜像列表会丢弃 `url` 或 `branch` 为空的条目，过滤后为空
+/// 则保留原列表；`skillSource` 不校验、原样保存；`autoCheckUpdate` 变更会同步到更新器的运行时开关。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn update_settings(
     patch: serde_json::Value,

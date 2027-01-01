@@ -1,5 +1,7 @@
 //! 06 测试报告解析：执行概要、结果表、BLOCKED 处置、缺陷表。
 //! 文档契约文本（写入项目 docs/ 的固定前缀）是后端唯一保留的中文常量，写入器与 GF-7 解析器共用。
+//!
+//! @author chiangyang
 
 use std::sync::OnceLock;
 
@@ -8,14 +10,23 @@ use regex::Regex;
 use crate::gate::markdown::{extract_section, table_rows};
 
 /// 写入 06 报告 BLOCKED 处置列的固定前缀；GF-7 以精确前缀匹配。
+///
+/// @author chiangyang
 pub const DOC_BLOCKED_ACCEPTED_PREFIX: &str = "用户已接受（运行 ";
 
 /// 生成写回 06 报告的处置文本，例如 `用户已接受（运行 r-20270101-1，2027-01-01）`。
+///
+/// @author chiangyang
 pub fn format_blocked_accepted(run_id: &str, date: &str) -> String {
     format!("{DOC_BLOCKED_ACCEPTED_PREFIX}{run_id}，{date}）")
 }
 
+/// 把表格行的最后一个单元格整体替换为 `disposition`，保留行尾竖线；
+/// 行不以 `|` 结尾或找不到单元格分隔竖线时返回 None。
+///
+/// @author chiangyang
 fn rewrite_last_cell(row: &str, disposition: &str) -> Option<String> {
+    // 先去掉行尾竖线，再从右侧找最后一个分隔竖线：其左侧（含竖线）原样保留
     let body = row.trim_end();
     if !body.ends_with('|') {
         return None;
@@ -28,6 +39,8 @@ fn rewrite_last_cell(row: &str, disposition: &str) -> Option<String> {
 /// 把 06 报告 BLOCKED 表中的处置列写为「用户已接受（运行 …，日期）」。
 /// `tc_ids` 为 None 时处理表中全部 TC 行；返回 (更新后的全文, 写回条数)。
 /// 仅改写 `## … BLOCKED …` 章节内的表格行，保留其余内容与换行符。
+///
+/// @author chiangyang
 pub fn mark_blocked_accepted(
     text: &str,
     run_id: &str,
@@ -38,14 +51,17 @@ pub fn mark_blocked_accepted(
     let mut out = String::with_capacity(text.len());
     let mut in_blocked = false;
     let mut count = 0usize;
+    // split_inclusive 让每段自带换行符：正文与换行符拆开，改写行接回原换行符，其余行原样输出
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         let ending = &line[body.len()..];
+        // 二级标题行切换章节状态：标题含 BLOCKED 即进入处置表范围（`###` 不以 `## ` 开头，不会误切）
         if body.starts_with("## ") {
             in_blocked = body.contains("BLOCKED");
             out.push_str(line);
             continue;
         }
+        // 只处理 TC- 行；给了 tc_ids 子集时仅写回其中命中的行
         if in_blocked && body.trim_start().starts_with('|') {
             let first = body
                 .trim()
@@ -73,6 +89,8 @@ pub fn mark_blocked_accepted(
 }
 
 /// BLOCKED 表中尚未处置的用例 ID（GF-7 判定与写回后重解析共用）。
+///
+/// @author chiangyang
 pub fn unhandled_blocked_ids(text: &str) -> Vec<String> {
     let sec = extract_section(text, "BLOCKED", None);
     let mut out = Vec::new();
@@ -89,8 +107,11 @@ pub fn unhandled_blocked_ids(text: &str) -> Vec<String> {
 }
 
 /// 提取执行概要里的结论行文本（`- **结论**：...`）。
+///
+/// @author chiangyang
 pub fn conclusion_line(text: &str) -> Option<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
+    // 多行模式下取首条结论；`-` 与加粗标签之间容忍空白，冒号中英文皆可
     let re = RE.get_or_init(|| Regex::new(r"(?m)^-\s*\*\*结论\*\*[:：]\s*(.+)$").unwrap());
     re.captures_iter(text)
         .next()
@@ -98,12 +119,17 @@ pub fn conclusion_line(text: &str) -> Option<String> {
 }
 
 /// 结论肯定短语。
+///
+/// @author chiangyang
 pub fn conclusion_positive(text: &str) -> bool {
     text.contains("可交付") || text.contains("全部通过")
 }
 
 /// 结论否定标记（先于肯定短语判定，修正缺陷 ①）。
+///
+/// @author chiangyang
 pub fn conclusion_negative_marker(text: &str) -> Option<&'static str> {
+    // 否定标记清单须与设计文档 GF-5 保持一致
     const NEGATIVES: &[&str] = &[
         "不可交付",
         "不得交付",
@@ -116,23 +142,39 @@ pub fn conclusion_negative_marker(text: &str) -> Option<&'static str> {
     NEGATIVES.iter().copied().find(|m| text.contains(m))
 }
 
+/// 「功能用例执行结果」表的行计数：只统计首列为 `TC-` 的行。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedResults {
+    /// 识别出结果的行数（通过 + 失败 + 阻塞），不含无法识别的行。
     pub total: usize,
+    /// 结果列为 ✅ 的行数。
     pub passed: usize,
+    /// 结果列为 ❌ 的行数。
     pub failed: usize,
+    /// 结果列为 🚫 的行数。
     pub blocked: usize,
+    /// 结果列不含任何已知符号的行数，不计入 `total`。
     pub unrecognized: usize,
 }
 
+/// 执行概要里「用例总数 / 通过 / 失败」一行的三个数字。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryLine {
+    /// 用例总数。
     pub total: usize,
+    /// 通过数。
     pub passed: usize,
+    /// 失败数。
     pub failed: usize,
 }
 
 /// 解析「功能用例执行结果」表中的 TC 行（结果列为第 3 列）。
+///
+/// @author chiangyang
 pub fn parse_results(text: &str) -> ParsedResults {
     let sec = extract_section(text, "功能用例执行结果", None);
     let mut out = ParsedResults::default();
@@ -141,6 +183,7 @@ pub fn parse_results(text: &str) -> ParsedResults {
         if !first.starts_with("TC-") {
             continue;
         }
+        // 按结果列所含符号归类；没有任何已知符号的行不计入总数，单独计数
         let result = r.get(2).map(|s| s.trim()).unwrap_or("");
         if result.contains('❌') {
             out.failed += 1;
@@ -159,8 +202,11 @@ pub fn parse_results(text: &str) -> ParsedResults {
 }
 
 /// 解析执行概要里的用例数字行。
+///
+/// @author chiangyang
 pub fn parse_summary(text: &str) -> Option<SummaryLine> {
     static RE: OnceLock<Regex> = OnceLock::new();
+    // 「通过 / 失败」标签两侧的 `**` 加粗可有可无，兼容手写报告；三项之间以全角竖线 `｜` 分隔
     let re = RE.get_or_init(|| {
         Regex::new(r"用例总数\*\*：\s*(\d+)\s*｜\s*(?:\*\*)?通过(?:\*\*)?：\s*(\d+)\s*｜\s*(?:\*\*)?失败(?:\*\*)?：\s*(\d+)")
             .unwrap()
@@ -173,23 +219,39 @@ pub fn parse_summary(text: &str) -> Option<SummaryLine> {
 }
 
 /// 06 报告里的单条用例结果行。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseRow {
+    /// 用例 ID（首列，`TC-` 开头）。
     pub tc_id: String,
+    /// 来源需求编号（第 2 列）。
     pub source: String,
+    /// 按结果列（第 3 列）符号判定的结果。
     pub result: CaseResult,
+    /// 实际结果 / 缺陷编号（第 4 列）。
     pub detail: String,
 }
 
+/// 用例结果分类（按结果列符号判定）。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaseResult {
+    /// ✅ 通过。
     Pass,
+    /// ❌ 失败。
     Fail,
+    /// 🚫 阻塞（BLOCKED）。
     Blocked,
+    /// 结果列不含任何已知符号。
     Unrecognized,
 }
 
 impl CaseResult {
+    /// 结果的英文名：`pass` / `fail` / `blocked` / `unrecognized`。
+    ///
+    /// @author chiangyang
     pub fn as_str(&self) -> &'static str {
         match self {
             CaseResult::Pass => "pass",
@@ -201,6 +263,8 @@ impl CaseResult {
 }
 
 /// 提取全部功能用例结果行（供流水线修复循环判断失败用例）。
+///
+/// @author chiangyang
 pub fn case_rows(text: &str) -> Vec<CaseRow> {
     let sec = extract_section(text, "功能用例执行结果", None);
     let mut out = Vec::new();
@@ -212,6 +276,7 @@ pub fn case_rows(text: &str) -> Vec<CaseRow> {
         let source = r.get(1).map(|s| s.trim().to_string()).unwrap_or_default();
         let raw = r.get(2).map(|s| s.trim()).unwrap_or("");
         let detail = r.get(3).map(|s| s.trim().to_string()).unwrap_or_default();
+        // 结果符号判定顺序与 `parse_results` 一致
         let result = if raw.contains('❌') {
             CaseResult::Fail
         } else if raw.contains('✅') {

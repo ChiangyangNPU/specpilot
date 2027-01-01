@@ -1,3 +1,9 @@
+/**
+ * 前端入口：按 userAgent 给根元素打平台类名（自绘标题栏据此做 macOS / Windows 差异），
+ * 再把 `App` 挂载到 `#root`。
+ *
+ * @author chiangyang
+ */
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";

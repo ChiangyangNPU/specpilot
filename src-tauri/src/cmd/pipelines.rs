@@ -1,6 +1,10 @@
 //! 流水线定义 commands：list_pipelines / get_pipeline / save_pipeline /
 //! set_pipeline_enabled / duplicate_pipeline / validate_pipeline / preview_template。
 //! 自定义定义以 TOML 存放在 app 数据目录 `pipelines/<id>.toml`；内置 specpilot 只读。
+//! 另含 parse_pipeline / format_pipeline（表单模型与 TOML 互转）及供 `start_run` 使用的
+//! `missing_skill_files`。
+//!
+//! @author chiangyang
 
 use std::path::PathBuf;
 
@@ -15,22 +19,39 @@ use crate::pipeline::definition::{parse_definition, PipelineDefinition, Validati
 use crate::pipeline::template::{extract_vars, render, ProjectCommands, TemplateContext};
 use crate::pipeline::validate::validate;
 
+/// 流水线列表项摘要：解析失败也能返回（错误放 `errors`，`valid` 为假），便于列表页展示坏定义。
+///
+/// @author chiangyang
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineSummary {
+    /// 流水线 id：解析成功取 `meta.id`，否则退回文件名（内置为 `specpilot`）。
     pub id: String,
+    /// 展示名：`meta.name` 为空时退回 id。
     pub name: String,
+    /// `meta.version`；解析失败为空串。
     pub version: String,
+    /// 未被禁用且 `meta.enabled` 为真；解析失败时只看是否被禁用。
     pub enabled: bool,
+    /// 是否为内置定义（`specpilot`）。
     pub builtin: bool,
+    /// 静态校验是否通过（即 `errors` 为空）。
     pub valid: bool,
+    /// 解析或校验错误；`valid` 为真时为空。
     pub errors: Vec<ValidationError>,
 }
 
+/// 自定义流水线定义目录：数据目录下 `pipelines/`。
+///
+/// @author chiangyang
 fn pipelines_dir(state: &State<'_, AppState>) -> PathBuf {
     state.data_dir.join("pipelines")
 }
 
+/// 被禁用的自定义流水线 id 列表（settings 表 `pipeline_disabled` 键，JSON 数组）；
+/// 读取或解析失败按「无禁用」处理。
+///
+/// @author chiangyang
 fn disabled_ids(state: &State<'_, AppState>) -> Vec<String> {
     state
         .store
@@ -41,6 +62,10 @@ fn disabled_ids(state: &State<'_, AppState>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// 由 TOML 原文生成列表摘要：解析成功取 `meta` 字段并做静态校验；解析失败则用 `fallback_id`
+/// 兜底、`valid = false`。`enabled` 需同时满足未被禁用（`enabled_override`）与 `meta.enabled`。
+///
+/// @author chiangyang
 fn summary_of(
     content: &str,
     fallback_id: &str,
@@ -80,6 +105,10 @@ fn summary_of(
     }
 }
 
+/// 扫描 `pipelines/` 下全部 `.toml` 文件生成摘要，按 id 升序；非 toml 文件与不可读文件跳过，
+/// 文件名（去扩展名）作为 id 兜底。
+///
+/// @author chiangyang
 fn list_custom(state: &State<'_, AppState>) -> Vec<PipelineSummary> {
     let dir = pipelines_dir(state);
     let disabled = disabled_ids(state);
@@ -106,6 +135,10 @@ fn list_custom(state: &State<'_, AppState>) -> Vec<PipelineSummary> {
     out
 }
 
+/// 列出全部流水线摘要：内置 `specpilot` 固定排首位，其后为自定义定义（按 id 升序）。
+/// `_project_id` 当前未使用。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn list_pipelines(
     _project_id: Option<i64>,
@@ -116,6 +149,10 @@ pub fn list_pipelines(
     all
 }
 
+/// 读取流水线定义原文：`{id, name, builtin, toml}`，`name` 取 `meta.name`（解析失败退回 id）。
+/// 自定义定义不存在返回 `PIPELINE_NOT_FOUND`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn get_pipeline(id: String, state: State<'_, AppState>) -> AppResult<Value> {
     if id == "specpilot" {
@@ -136,6 +173,11 @@ pub fn get_pipeline(id: String, state: State<'_, AppState>) -> AppResult<Value> 
     Ok(json!({"id": id, "name": name, "builtin": false, "toml": content}))
 }
 
+/// 保存自定义流水线：解析并静态校验通过后写入 `pipelines/<meta.id>.toml`（文件名取 TOML 内的
+/// id，而非请求参数），返回最新摘要。内置 id 返回 `PIPELINE_READONLY`；解析 / 校验失败返回
+/// `PIPELINE_INVALID`，`details.errors` 带全部错误。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn save_pipeline(toml_text: String, state: State<'_, AppState>) -> AppResult<PipelineSummary> {
     let def = match parse_definition(&toml_text) {
@@ -165,6 +207,10 @@ pub fn save_pipeline(toml_text: String, state: State<'_, AppState>) -> AppResult
     Ok(summary_of(&toml_text, &def.meta.id, false, enabled))
 }
 
+/// 启用 / 禁用自定义流水线：维护 settings 表 `pipeline_disabled`（禁用 id 的 JSON 数组），不改 TOML。
+/// 内置定义返回 `PIPELINE_READONLY`；定义文件不存在返回 `PIPELINE_NOT_FOUND`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn set_pipeline_enabled(
     id: String,
@@ -200,9 +246,14 @@ pub fn set_pipeline_enabled(
     Ok(())
 }
 
+/// 文本级替换 TOML `meta` 表中的字符串字段为 `field = "value"`，其余行（含注释、排版）原样保留，
+/// 便于复制定义时不丢用户注释。只在该表内、且字段名后紧跟 `=` 时才替换；找不到返回 `None`。
+///
+/// @author chiangyang
 fn replace_meta_field(toml_text: &str, field: &str, value: &str) -> Option<String> {
     let mut lines: Vec<String> = toml_text.lines().map(|s| s.to_string()).collect();
     let mut in_meta = false;
+    // 按行扫描而非解析再序列化（后者会丢注释与排版）；以方括号表头界定所属表，进入其他表即停止匹配
     for line in lines.iter_mut() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
@@ -221,6 +272,12 @@ fn replace_meta_field(toml_text: &str, field: &str, value: &str) -> Option<Strin
     None
 }
 
+/// 复制流水线：以 `source_id`（可为内置 `specpilot`）为模板，把 `meta` 的 id / name 改为
+/// `new_id` / `new_name` 后作为新定义保存，返回摘要。`new_id` 只允许小写字母、数字、`-`、`_`
+/// 且不能是 `specpilot`（非法返回 `INVALID_ID`）；源不存在返回 `PIPELINE_NOT_FOUND`；
+/// 复制后解析 / 校验失败返回 `PIPELINE_INVALID`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn duplicate_pipeline(
     source_id: String,
@@ -272,6 +329,10 @@ pub fn duplicate_pipeline(
     save_pipeline(copy, state)
 }
 
+/// 仅校验、不落盘：返回 `{ok, errors}`。解析失败与校验失败都体现在 `errors`，不返回 Err；
+/// `_project_id` 当前未使用。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn validate_pipeline(toml_text: String, _project_id: Option<i64>) -> Value {
     match parse_definition(&toml_text) {
@@ -284,6 +345,10 @@ pub fn validate_pipeline(toml_text: String, _project_id: Option<i64>) -> Value {
 }
 
 /// 模板预览：渲染指定阶段的 prompt（不含 skill_dir 检查；越界路径仍被拒绝）。
+/// 返回 `{rendered, inputs}`，`inputs` 为该阶段 prompt 引用的文件来源（`origin` 为 `skill` 或
+/// `project`，`path` 为引用名）；`run_id` 固定为 `preview`，`run_date` 取当天。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn preview_template(
     pipeline_id: String,
@@ -360,6 +425,9 @@ pub fn preview_template(
 }
 
 /// 计算 skill 模板 preflight 缺失文件（供 start_run 用）。
+/// 扫描全部阶段的 prompt 与 command 模板，收集引用了但 `skill_dir` 下不存在的 `skill:` 文件（去重）。
+///
+/// @author chiangyang
 pub fn missing_skill_files(
     def: &crate::pipeline::definition::PipelineDefinition,
     skill_dir: &std::path::Path,
@@ -383,6 +451,10 @@ pub fn missing_skill_files(
     missing
 }
 
+/// TOML → 表单模型：解析成功返回 `{model, errors}`（`model` 为 `PipelineDefinition` 的 JSON，`errors`
+/// 为空数组），失败返回 `model = null` 与非空 `errors`，不返回 Err。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn parse_pipeline(toml_text: String) -> Value {
     match parse_definition(&toml_text) {
@@ -394,6 +466,10 @@ pub fn parse_pipeline(toml_text: String) -> Value {
     }
 }
 
+/// 表单模型 → TOML：把 `PipelineDefinition` 的 JSON 反序列化后再序列化为 TOML 文本，返回 `{toml}`。
+/// 模型不合法或序列化失败返回 `VALIDATION_FAILED`。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn format_pipeline(model: Value) -> AppResult<Value> {
     let def: PipelineDefinition = serde_json::from_value(model).map_err(|e| {

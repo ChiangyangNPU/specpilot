@@ -1,7 +1,12 @@
 //! CLI 跨平台发现：显式路径 → PATH（Windows 展开 PATHEXT）→ npm 全局 bin → 固定候选。
+//!
+//! @author chiangyang
 
 use std::path::{Path, PathBuf};
 
+/// Unix 平台兜底候选目录（`~/` 前缀按 `HOME` 展开）。
+///
+/// @author chiangyang
 #[cfg(not(windows))]
 const FIXED_CANDIDATES_UNIX: &[&str] = &[
     "/usr/local/bin",
@@ -11,6 +16,8 @@ const FIXED_CANDIDATES_UNIX: &[&str] = &[
 ];
 
 /// agent id → 可执行文件名。DeepSeek Harness 的命令是 `dsh`，其余 agent 与 id 同名。
+///
+/// @author chiangyang
 pub fn cli_name(agent_id: &str) -> &str {
     match agent_id {
         "deepseek" => "dsh",
@@ -19,6 +26,8 @@ pub fn cli_name(agent_id: &str) -> &str {
 }
 
 /// PATH 中可执行文件查找（Windows 上按 PATHEXT 后缀展开）。
+///
+/// @author chiangyang
 pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
     let mut exts: Vec<String> = if cfg!(windows) {
         let pathext =
@@ -51,6 +60,9 @@ pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
     None
 }
 
+/// 判断候选路径是否可执行（Unix 检查可执行位；Windows 仅检查是文件）。
+///
+/// @author chiangyang
 fn is_executable_candidate(p: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -66,6 +78,8 @@ fn is_executable_candidate(p: &Path) -> bool {
 }
 
 /// 自定义 PATH 参数的查找（测试用；不读 `which` crate 以保持行为可测）。
+///
+/// @author chiangyang
 pub fn find_cli(name: &str, path_var: Option<&str>) -> Option<PathBuf> {
     let path = match path_var {
         Some(p) => p.to_string(),

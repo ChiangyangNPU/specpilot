@@ -1,4 +1,7 @@
 //! Skill 源 commands：get_skill_status / pull_skill / check_skill_update / set_skill_source。
+//! 另提供 `resolve_active_skill_dir`：运行与模板预览时解析实际使用的 skill 目录。
+//!
+//! @author chiangyang
 
 use std::path::PathBuf;
 
@@ -10,6 +13,10 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::platform::proc::without_console;
 use crate::skill::{self, SkillSource, SkillStatus};
 
+/// 读取已保存的 Skill 源配置（settings 表 `skill_source` 键）；未设置或解析失败返回 `None`
+/// （此时按远程源处理）。
+///
+/// @author chiangyang
 fn load_source(state: &State<'_, AppState>) -> Option<SkillSource> {
     state
         .store
@@ -19,6 +26,10 @@ fn load_source(state: &State<'_, AppState>) -> Option<SkillSource> {
         .and_then(|raw| serde_json::from_str::<SkillSource>(&raw).ok())
 }
 
+/// 读取镜像列表 `(url, branch)`：优先 `app_settings.mirrorOrder`（丢弃缺 url 或 branch 的条目），
+/// 结果为空则退回内置默认镜像（`skill::default_mirrors`）。
+///
+/// @author chiangyang
 fn load_mirrors(state: &State<'_, AppState>) -> Vec<(String, String)> {
     let from_settings: Option<Vec<(String, String)>> = state
         .store
@@ -41,6 +52,11 @@ fn load_mirrors(state: &State<'_, AppState>) -> Vec<(String, String)> {
     from_settings.unwrap_or_else(skill::default_mirrors)
 }
 
+/// 汇总当前 Skill 状态（不访问网络）：目录可解析时用 `git rev-parse HEAD` 与 `git log -1` 取
+/// commit 与提交日期（本地目录源不是 git 仓库时两者为 `None`），`update` 恒为 `unknown`
+/// （是否落后远端需调用 `check_skill_update`）；目录不可解析时返回 `state = not_ready`。
+///
+/// @author chiangyang
 fn current_status(state: &State<'_, AppState>) -> SkillStatus {
     let source = load_source(state);
     let source_json = source.as_ref().and_then(|s| serde_json::to_value(s).ok());
@@ -80,11 +96,19 @@ fn current_status(state: &State<'_, AppState>) -> SkillStatus {
     }
 }
 
+/// 查询当前 Skill 状态（见 `current_status`）。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn get_skill_status(state: State<'_, AppState>) -> SkillStatus {
     current_status(&state)
 }
 
+/// 按镜像顺序拉取 Skill 到数据目录 `skills/current`（成功后原子替换目录）。不返回 Err：
+/// 成功返回 `state = ready` 的新状态（`source` 记录实际命中的镜像）；全部镜像失败返回
+/// `state = failed`，`errors` 带每个镜像的错误。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn pull_skill(state: State<'_, AppState>) -> SkillStatus {
     let mirrors = load_mirrors(&state);
@@ -115,6 +139,12 @@ pub fn pull_skill(state: State<'_, AppState>) -> SkillStatus {
     }
 }
 
+/// 检查远端是否有新提交：本地目录源直接视为 `up_to_date`；否则对镜像逐个 `git ls-remote`，
+/// 与本地 HEAD 比较后返回 `{state, remoteCommit}`（`state` 为 `up_to_date` / `update_available`）。
+/// Skill 未就绪返回 `SKILL_NOT_READY`；全部镜像不可达返回 `SKILL_PULL_FAILED`，
+/// `details.mirrors` 带各镜像错误。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn check_skill_update(state: State<'_, AppState>) -> AppResult<Value> {
     let source = load_source(&state);
@@ -135,6 +165,11 @@ pub fn check_skill_update(state: State<'_, AppState>) -> AppResult<Value> {
     }
 }
 
+/// 切换 Skill 源并持久化（settings 表 `skill_source` 键），返回切换后的状态。
+/// `kind` 只允许 `local` / `remote`（否则 `VALIDATION_FAILED`）；本地源目录必须含 `SKILL.md`，
+/// 否则返回 `SKILL_INVALID_DIR` 且 `details.dir` 带该路径。
+///
+/// @author chiangyang
 #[tauri::command]
 pub fn set_skill_source(source: SkillSource, state: State<'_, AppState>) -> AppResult<SkillStatus> {
     if source.kind == "local" {
@@ -166,6 +201,10 @@ pub fn set_skill_source(source: SkillSource, state: State<'_, AppState>) -> AppR
 }
 
 /// 解析当前活跃的 skill 目录：本地源/已拉取 > 环境变量 > 同级的开发副本（便于开发调试）。
+/// 解析顺序：已保存的本地源或数据目录 `skills/current` → `SPECPILOT_SKILL_DIR` → 自当前目录上溯
+/// 三级查找 `spec-pilot-skill-local`。均不满足返回 `None`。
+///
+/// @author chiangyang
 pub fn resolve_active_skill_dir(state: &AppState) -> Option<PathBuf> {
     let source = state
         .store
