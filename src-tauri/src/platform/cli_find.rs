@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(not(windows))]
 const FIXED_CANDIDATES_UNIX: &[&str] = &[
     "/usr/local/bin",
     "/opt/homebrew/bin",
