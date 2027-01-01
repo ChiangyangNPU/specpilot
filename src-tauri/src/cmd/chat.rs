@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::agent::claude::{self, ClaudeParseState};
@@ -257,13 +257,8 @@ pub async fn send_message(
         None,
     );
 
-    let mut cmd = tokio::process::Command::new(&exe);
-    cmd.args(&args);
-    cmd.env_clear();
-    for (k, v) in build_agent_env(&agent_id, &current_env()) {
-        cmd.env(k, v);
-    }
-    cmd.current_dir(
+    let env = build_agent_env(&agent_id, &current_env());
+    let cwd = std::path::PathBuf::from(
         state
             .store
             .lock()
@@ -272,17 +267,11 @@ pub async fn send_message(
             .map(|p| p.path)
             .unwrap_or_else(|| ".".to_string()),
     );
-    cmd.stdin(std::process::Stdio::piped());
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    cmd.kill_on_drop(true);
-
-    let mut child = cmd
-        .spawn()
+    let mut child = crate::platform::proc::spawn_tree(&exe, &args, &cwd, &env)
         .map_err(|e| AppError::new(ErrorCode::AgentFailed, format!("spawn failed: {e}")))?;
-    let mut stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let mut stdin = child.stdin().take();
+    let stdout = child.stdout().take();
+    let stderr = child.stderr().take();
     let child = Arc::new(tokio::sync::Mutex::new(child));
     let cancelled = Arc::new(AtomicBool::new(false));
 
@@ -375,12 +364,12 @@ pub async fn send_message(
                         _ => {}
                     }
                     seq += 1;
-                    let payload = serde_json::json!({
-                        "sessionKey": format!("chat:{assistant_id}"),
-                        "seq": seq,
-                        "event": ev,
-                    });
-                    let _ = app_handle.emit("agent://event", payload);
+                    let _ = crate::events::emit_agent(
+                        &app_handle,
+                        &format!("chat:{assistant_id}"),
+                        seq,
+                        &ev,
+                    );
                 }
             }
         }
@@ -431,12 +420,8 @@ pub async fn send_message(
             },
         };
         seq += 1;
-        let payload = serde_json::json!({
-            "sessionKey": format!("chat:{assistant_id}"),
-            "seq": seq,
-            "event": terminal,
-        });
-        let _ = app_handle.emit("agent://event", payload);
+        let _ =
+            crate::events::emit_agent(&app_handle, &format!("chat:{assistant_id}"), seq, &terminal);
 
         if let Ok(mut map) = state_store.active_chats.lock() {
             map.remove(&assistant_id);

@@ -4,5 +4,6 @@ pub mod cli_find;
 pub mod env;
 pub mod eol;
 pub mod paths;
+pub mod proc;
 pub mod sandbox;
 pub mod shell;

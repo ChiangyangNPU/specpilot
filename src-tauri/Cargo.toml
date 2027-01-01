@@ -31,7 +31,6 @@ ignore = "0.4"
 portable-pty = "0.9"
 process-wrap = { version = "11", features = ["tokio1"] }
 which = "8"
-async-trait = "0.1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }

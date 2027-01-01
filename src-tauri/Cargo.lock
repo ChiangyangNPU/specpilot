@@ -3550,7 +3550,6 @@ dependencies = [
 name = "specpilot"
 version = "0.0.1"
 dependencies = [
- "async-trait",
  "chrono",
  "ignore",
  "libc",

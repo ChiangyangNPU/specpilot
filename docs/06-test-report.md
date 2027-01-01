@@ -261,6 +261,7 @@
 | BUG-20 | Claude 未登录场景被解析为 `Completed` 而非 `Error{AGENT_NOT_LOGGED_IN}`；Codex `turn.started/turn.completed` 被记为 Unknown | 真实 CLI 未登录时 `subtype=success` 但 `is_error=true` + `result="Not logged in…"`；turn 标记未列入忽略 | `claude.rs` success 分支前判定 `is_error`/鉴权文本；`codex.rs` 忽略 turn 标记 | 单测回归 + `tests/fixtures.rs::parse_all_fixtures` 真实夹具 |
 | BUG-21 | Windows CI `Rust clippy` 失败：`FIXED_CANDIDATES_UNIX` never used（dead_code） | 该常量只在 `#[cfg(not(windows))]` 分支使用 | 常量加 `#[cfg(not(windows))]` | Windows CI 实跑（`run 53134023682` 全绿） |
 | BUG-22 | Windows CI `Rust 单测` 3 项失败：`same_path` 未折叠 `..`；gitx 两个测试期望 LF 但 Windows runner `core.autocrlf=true` 输出 CRLF | `same_path` Windows 分支只做分隔符/盘符规范化；测试仓库未禁用 autocrlf | `same_path` 先 `normalize_lexical` 再 Windows 规范化并忽略大小写；gitx 测试仓库 `core.autocrlf=false` | Windows CI 实跑 + macOS 本地测试通过 |
+| BUG-23 | 脱敏正则漏遮带环境前缀的键值（如 `OPENAI_API_KEY=sk-proj-...`） | `redact.rs` kv 模式以 `\b` 开头，`OPENAI_` 的 `_` 与 `A` 均属词字符导致 `API_KEY=` 不匹配 | 去掉前导 `\b`（保留 `API_KEY=` 后缀匹配，输出 `OPENAI_API_KEY=***`） | `redact::masks_bearer_and_key_values` + `logging::redacts_before_env_debug_output` |
 
 ### 11.2 功能/交互增量（人工验收项，检查点 2 走查）
 
@@ -274,7 +275,7 @@
 
 | 项目 | 结果 |
 |------|------|
-| Rust `cargo test` | 148 lib passed + 3 fixtures 集成 passed / 0 failed / 1 ignored |
+| Rust `cargo test` | 158 lib passed + 3 fixtures 集成 passed / 0 failed / 1 ignored |
 | Rust fmt / clippy | `cargo fmt --check` 0；`cargo clippy --all-targets -- -D warnings` 0（Rust 1.101.0 复现并修复 `needless_range_loop`） |
 | 前端 vitest | 13 文件 / 49 用例全过（新增 layout/tree/terminal-store/update-store/app-store/hotkeys 用例） |
 | 代码覆盖率（T45/TC-87） | 前端 `npx vitest run --coverage` 生成报告（`src/lib` 行覆盖 86.97%）；Rust `cargo llvm-cov --summary-only` 核心模块行覆盖均 ≥70%（pipeline/engine 89.66%、gate/evaluate 90.46%、agent/claude 93.38%、agent/codex 81.10%、agent/login 91.28%、skill 77.30%、gitx 89.09%、platform/paths 93.44%、store 95.78%、redact 100%；全仓合计 61.81%） |

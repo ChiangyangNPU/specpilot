@@ -13,8 +13,10 @@ pub mod app_state;
 pub mod cmd;
 pub mod commands;
 pub mod error;
+pub mod events;
 pub mod gate;
 pub mod gitx;
+pub mod logging;
 pub mod pipeline;
 pub mod platform;
 pub mod redact;
@@ -42,6 +44,9 @@ fn initial_auto_check_update(state: &app_state::AppState) -> bool {
 
 pub fn run() {
     let _ = APP_START.set(Instant::now());
+    let boot_data_dir = app_state::default_data_dir();
+    logging::init(&boot_data_dir);
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "SpecPilot starting");
     let state = app_state::AppState::new_default();
     let auto_check_update = initial_auto_check_update(&state);
     let app = tauri::Builder::default()

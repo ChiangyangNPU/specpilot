@@ -116,7 +116,7 @@ pub fn open_project(
                 move |changes| {
                     use tauri::Emitter;
                     let _ = app_cb.emit(
-                        "workspace://changed",
+                        crate::events::WORKSPACE_CHANGED,
                         serde_json::json!({"projectId": pid, "changes": changes}),
                     );
                 },

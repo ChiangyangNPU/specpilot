@@ -502,7 +502,7 @@ pub fn transition(
                     max,
                 });
                 effects.push(Effect::Emit {
-                    event: "clarify://pending".into(),
+                    event: crate::events::CLARIFY_PENDING.into(),
                     payload: json!({
                         "runId": next.id, "stageId": stage.id, "questions": questions,
                         "round": round, "max": max

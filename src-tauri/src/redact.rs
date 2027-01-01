@@ -20,7 +20,7 @@ fn patterns() -> &'static Patterns {
         github: Regex::new(r"gh[pousr]_[A-Za-z0-9]{8,}").unwrap(),
         bearer: Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._\-]+").unwrap(),
         kv: Regex::new(
-            r#"(?i)\b((?:API_KEY|APIKEY|TOKEN|SECRET|PASSWORD|PASSWD)\s*[=:]\s*)[^\s'\"]+"#,
+            r#"(?i)((?:API_KEY|APIKEY|TOKEN|SECRET|PASSWORD|PASSWD)\s*[=:]\s*)[^\s'\"]+"#,
         )
         .unwrap(),
         userinfo: Regex::new(r"([A-Za-z][A-Za-z0-9+.\-]*://)([^/@\s]+)@").unwrap(),
@@ -58,6 +58,9 @@ mod tests {
         assert!(out.contains("Bearer ***"));
         assert!(!out.contains("supersecret"));
         assert!(!out.contains("hunter2"));
+        let env = redact("OPENAI_API_KEY=sk-proj-SUPERSECRETVALUE");
+        assert_eq!(env, "OPENAI_API_KEY=***");
+        assert!(!env.contains("SUPERSECRETVALUE"));
     }
 
     #[test]

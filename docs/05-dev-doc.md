@@ -349,7 +349,7 @@ specpilot@0.0.1
 
 ```
 specpilot v0.0.1
-├── async-trait v0.1.96 (proc-macro)   ├── chrono v0.4.46
+├── chrono v0.4.46
 ├── ignore v0.4.35                    ├── libc v0.2.192
 ├── notify v9.0.1                     ├── portable-pty v0.9.0
 ├── process-wrap v11.1.0              ├── regex v1.13.2
@@ -364,7 +364,7 @@ specpilot v0.0.1
 └── [dev] tempfile v3.27.0
 ```
 
-**测试与构建快照**：Rust `cargo test` 148 lib passed + 3 fixtures 集成 passed / 1 ignored；前端 vitest 13 文件 / 49 用例；fmt/clippy/tsc/eslint/check-i18n/build 全 0；`dist:tauri:mac:signed` 成功（0.0.1）。
+**测试与构建快照**：Rust `cargo test` 158 lib passed + 3 fixtures 集成 passed / 1 ignored；前端 vitest 13 文件 / 49 用例；fmt/clippy/tsc/eslint/check-i18n/build 全 0；`dist:tauri:mac:signed` 成功（0.0.1）。
 
 ### 11.11 实测记录（冷启动 / 覆盖率 / 真实 CLI 夹具）
 
@@ -378,5 +378,12 @@ specpilot v0.0.1
 - macOS `~/Library/Application Support/SpecPilot`；Windows `%APPDATA%\SpecPilot`；Linux `~/.local/share/SpecPilot`（失败回退系统临时目录 `SpecPilot`）。
 - `specpilot.db`：SQLite 数据库（projects/settings/chat/runs/gate_results/command_runs/run_events 等表，损坏时 quick_check 备份重建）。
 - `skills/current`：Skill 源当前检出；`runs/<run_id>/skill`：每次运行的 Skill 快照；`pipelines/`：用户自定义流水线 TOML。
-- `logs/<process_run_id>.log`：Agent 运行原始日志（`read_agent_log` 分片读取）；命令输出存于 `command_runs` 表。
+- `logs/<process_run_id>.log`：Agent 运行原始日志（`read_agent_log` 分片读取）；`logs/app/specpilot.log.YYYY-MM-DD`：应用 tracing 日志（`logging.rs`，按天轮转、保留 7 天）；命令输出存于 `command_runs` 表。
 - 外部配置/密钥（不属于应用数据目录）：`~/.codex/config.toml`（Codex 供应商，含 CC Switch）、`~/.tauri/specpilot-updater.key`（更新签名私钥，不入库）。
+
+### 11.12 收尾模块补充（T4 / T7 / T12 / T15）
+
+- **T4 `events.rs`**：集中定义 02-design §9.3 全部 14 个事件名常量（`ALL` 与设计表一致，单测校验）；`emit_run(app, name, run_id, payload)` 对对象载荷自动补 `runId` 后发射，`emit_agent(app, session_key, seq, event)` 统一发射 `agent://event`；`chat.rs` / `actor.rs` / `terminal.rs` / `projects.rs` / `engine.rs` 的发射点改为引用常量/封装；`src/lib/types.ts` 同步 `EVENT_NAMES`。
+- **T7 `logging.rs`**：`init(data_dir)` 初始化 tracing subscriber，写入 `<app_data>/logs/app/specpilot.log.YYYY-MM-DD`（`DailyLogWriter` 线程安全按天轮转，`prune_old_logs` 保留最近 7 天；`RUST_LOG` 可覆盖级别）；启动时在 `lib.rs::run()` 调用并记录启动日志；单测覆盖日志路径/轮转文件名、7 天清理、写入落盘、脱敏先于 env 调试输出（同时修复 `redact.rs` 前缀键漏遮 BUG-23）。
+- **T12 `gate/report.rs`**：新增 `mark_blocked_accepted(text, run_id, date, tc_ids)`（仅改写 `## … BLOCKED …` 章节行的处置列，支持全部或指定 TC 子集，保留换行/其余内容）与 `unhandled_blocked_ids(text)`；`evaluate.rs` GF-7 改为复用该函数；新增 `blocked_roundtrip` 测试（写回 → 重解析未处置为空 / 子集只写指定行 / 补跑 ✅ 亦通过）。
+- **T15 `platform/proc.rs`**：基于 `process-wrap`（Unix `ProcessGroup::leader()` / Windows `JobObject` + `KillOnDrop`）提供 `spawn_tree` / `terminate_tree`（Unix SIGTERM→宽限→SIGKILL 进程组，Windows 终止 Job）/ `wait_timeout` / `run_command` / `run_shell`；`cmd/chat.rs`、`pipeline/actor.rs` 的 Agent 与 shell 命令执行改用该模块（`ActiveChat.child` 类型改为 `TreeChild`）；测试覆盖输出/退出码、取消杀进程组 <2s、超时杀进程树及 Windows Job Object 超时（`#[cfg(windows)]`）。

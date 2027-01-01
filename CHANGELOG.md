@@ -25,6 +25,8 @@
 - Claude CLI 2.1.358 需传 `--verbose` 才能配合 `--print --output-format stream-json`（真实 CLI 夹具录制发现）
 - Codex 0.180 `exec resume` 不接受 `-C/--sandbox`，续聊参数改用 `-c sandbox_mode="workspace-write"`
 - Claude 未登录（`subtype=success` 但 `is_error=true`）正确判为 `AGENT_NOT_LOGGED_IN`；Codex `turn.*` 标记不再产生 Unknown
+- 脱敏正则修复带环境前缀的键值漏遮（如 `OPENAI_API_KEY=...`）
+- 补齐 `events.rs` 事件常量/发射封装、`logging.rs` 按天轮转日志（保留 7 天）、BLOCKED 处置写回 `mark_blocked_accepted` + roundtrip 测试、`platform/proc.rs` 进程树管理（进程组/Job Object）与取消/超时测试
 
 ### 工程与质量
 

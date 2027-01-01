@@ -341,17 +341,7 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
 
             // GF-7 BLOCKED 已处置（修正 ②）
             if rep.require_blocked_handled {
-                let sec = extract_section(&text, "BLOCKED", None);
-                let mut unhandled: Vec<String> = Vec::new();
-                for r in table_rows(&sec) {
-                    let first = r.first().map(|s| s.trim()).unwrap_or("");
-                    if first.starts_with("TC-") {
-                        let disposition = r.last().map(|s| s.trim()).unwrap_or("");
-                        if !blocked_handled(disposition) {
-                            unhandled.push(first.to_string());
-                        }
-                    }
-                }
+                let unhandled = crate::gate::report::unhandled_blocked_ids(&text);
                 if !unhandled.is_empty() {
                     problems.push(Problem::new(
                         "BLOCKED_UNHANDLED",

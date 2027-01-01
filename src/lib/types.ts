@@ -1,5 +1,23 @@
 // DTO 定义：与 02-design.md §9.2.1 及 src-tauri 的 serde 结构一一对应。
 
+/** 与后端 src-tauri/src/events.rs / 02-design §9.3 同步的事件名常量。 */
+export const EVENT_NAMES = {
+  agentEvent: "agent://event",
+  runUpdated: "run://updated",
+  runStage: "run://stage",
+  gateResult: "gate://result",
+  commandOutput: "command://output",
+  commandFinished: "command://finished",
+  checkpointPending: "checkpoint://pending",
+  clarifyPending: "clarify://pending",
+  skillStatus: "skill://status",
+  workspaceChanged: "workspace://changed",
+  gitChanged: "git://changed",
+  terminalOutput: "terminal://output",
+  terminalClosed: "terminal://closed",
+  appError: "app://error",
+} as const;
+
 export type AgentId = "claude" | "codex";
 export type PermissionMode = "workspace_auto" | "full_auto";
 export type LoginState = "yes" | "no" | "unknown";

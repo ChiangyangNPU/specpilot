@@ -55,7 +55,7 @@ pub fn terminal_open(
         rows.unwrap_or(24),
         move |bytes| {
             let _ = app_out.emit(
-                "terminal://output",
+                crate::events::TERMINAL_OUTPUT,
                 json!({"terminalKey": key_out, "data": String::from_utf8_lossy(&bytes)}),
             );
         },
@@ -64,7 +64,7 @@ pub fn terminal_open(
             let key_closed = key.clone();
             move |reason| {
                 let _ = app_closed.emit(
-                    "terminal://closed",
+                    crate::events::TERMINAL_CLOSED,
                     json!({"terminalKey": key_closed, "reason": reason}),
                 );
             }

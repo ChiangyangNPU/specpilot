@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command as TokioCommand;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::agent::claude::{self, ClaudeParseState};
@@ -116,9 +115,12 @@ fn persist_state(handle: &AppHandleState, state: &RunState) {
 }
 
 fn emit_run(ctx: &ActorContext, def: &PipelineDefinition, state: &RunState) {
-    let _ = ctx
-        .app
-        .emit("run://updated", json!({"run": run_payload(def, state)}));
+    let _ = crate::events::emit_run(
+        &ctx.app,
+        crate::events::RUN_UPDATED,
+        Some(&ctx.run_id),
+        json!({"run": run_payload(def, state)}),
+    );
 }
 
 fn send_outcome(ctx: &ActorContext, outcome: StageOutcome) {
@@ -157,38 +159,17 @@ async fn run_shell_command(
     cwd: &Path,
     timeout_secs: u64,
 ) -> Result<(i32, String), String> {
-    let mut command = if cfg!(windows) {
-        let mut c = TokioCommand::new("cmd");
-        c.args(["/C", cmd]);
-        c
-    } else {
-        let mut c = TokioCommand::new("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-    command.current_dir(cwd);
-    command.stdin(std::process::Stdio::null());
-    command.stdout(std::process::Stdio::piped());
-    command.stderr(std::process::Stdio::piped());
-    command.env_clear();
-    for (k, v) in build_base_env(&current_env()) {
-        command.env(k, v);
-    }
-    match tokio::time::timeout(Duration::from_secs(timeout_secs), command.output()).await {
-        Err(_) => Err(format!("命令超时（{timeout_secs}s）")),
-        Ok(Err(e)) => Err(format!("命令启动失败: {e}")),
-        Ok(Ok(o)) => {
-            let mut text = String::from_utf8_lossy(&o.stdout).to_string();
-            let err = String::from_utf8_lossy(&o.stderr);
-            if !err.is_empty() {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(&err);
-            }
-            Ok((o.status.code().unwrap_or(-1), text))
+    let env = build_base_env(&current_env());
+    let out =
+        crate::platform::proc::run_shell(cmd, cwd, &env, Duration::from_secs(timeout_secs)).await?;
+    let mut text = out.stdout;
+    if !out.stderr.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
         }
+        text.push_str(&out.stderr);
     }
+    Ok((out.exit_code, text))
 }
 
 /// 运行级主循环：收到 RunCommand → 引擎状态转换 → 持久化 → 推送事件 → 执行 Effect。
@@ -280,10 +261,15 @@ async fn execute_effects(
                         &json!({"stageId": stage_id}),
                     );
                 }
-                let _ = ctx.app.emit("checkpoint://pending", payload);
+                let _ = crate::events::emit_run(
+                    &ctx.app,
+                    crate::events::CHECKPOINT_PENDING,
+                    Some(&ctx.run_id),
+                    payload,
+                );
             }
             Effect::Emit { event, payload } => {
-                let _ = ctx.app.emit(&event, payload);
+                let _ = crate::events::emit_run(&ctx.app, &event, Some(&ctx.run_id), payload);
             }
             Effect::StopAgent => {
                 if let Ok(slot) = ctx.cancel_slot.lock() {
@@ -361,8 +347,10 @@ async fn run_gate_stage(ctx: ActorContext, state: RunState, stage: Stage, attemp
             Some(duration_ms),
         );
     }
-    let _ = ctx.app.emit(
-        "gate://result",
+    let _ = crate::events::emit_run(
+        &ctx.app,
+        crate::events::GATE_RESULT,
+        Some(&ctx.run_id),
         json!({
             "runId": ctx.run_id, "stageId": stage.id, "attempt": attempt,
             "gateKind": gate_name, "passed": report.passed,
@@ -412,8 +400,10 @@ async fn run_command_stage(ctx: ActorContext, stage: Stage, attempt: u32) {
                 let _ = store.finish_command_run(id, None, 0, Some("COMMAND_NOT_CONFIGURED"), "");
             }
         }
-        let _ = ctx.app.emit(
-            "command://finished",
+        let _ = crate::events::emit_run(
+            &ctx.app,
+            crate::events::COMMAND_FINISHED,
+            Some(&ctx.run_id),
             json!({"runId": ctx.run_id, "stageId": stage.id, "skipped": "COMMAND_NOT_CONFIGURED", "exitCode": null, "durationMs": 0}),
         );
         send_outcome(&ctx, StageOutcome::Skipped("COMMAND_NOT_CONFIGURED".into()));
@@ -438,12 +428,16 @@ async fn run_command_stage(ctx: ActorContext, stage: Stage, attempt: u32) {
                 let _ =
                     store.finish_command_run(cmd_id, Some(exit_code as i64), duration, None, &text);
             }
-            let _ = ctx.app.emit(
-                "command://output",
+            let _ = crate::events::emit_run(
+                &ctx.app,
+                crate::events::COMMAND_OUTPUT,
+                Some(&ctx.run_id),
                 json!({"runId": ctx.run_id, "stageId": stage.id, "commandId": cmd_id, "stream": "combined", "chunk": tail_text(&text, 4000)}),
             );
-            let _ = ctx.app.emit(
-                "command://finished",
+            let _ = crate::events::emit_run(
+                &ctx.app,
+                crate::events::COMMAND_FINISHED,
+                Some(&ctx.run_id),
                 json!({"runId": ctx.run_id, "stageId": stage.id, "commandId": cmd_id, "exitCode": exit_code, "durationMs": duration}),
             );
             if exit_code == 0 {
@@ -463,8 +457,10 @@ async fn run_command_stage(ctx: ActorContext, stage: Stage, attempt: u32) {
             if let Ok(store) = ctx.handle.store.lock() {
                 let _ = store.finish_command_run(cmd_id, None, duration, None, &e);
             }
-            let _ = ctx.app.emit(
-                "command://finished",
+            let _ = crate::events::emit_run(
+                &ctx.app,
+                crate::events::COMMAND_FINISHED,
+                Some(&ctx.run_id),
                 json!({"runId": ctx.run_id, "stageId": stage.id, "commandId": cmd_id, "exitCode": null, "durationMs": duration}),
             );
             send_outcome(&ctx, StageOutcome::Failed(format!("命令执行失败：{e}")));
@@ -502,22 +498,12 @@ async fn spawn_and_collect(
         &new_sid,
         Some(&cwd.to_string_lossy()),
     );
-    let mut cmd = TokioCommand::new(&exe);
-    cmd.args(&args);
-    cmd.current_dir(cwd);
-    cmd.env_clear();
-    for (k, v) in build_agent_env(&ctx.agent_id, &current_env()) {
-        cmd.env(k, v);
-    }
-    cmd.stdin(std::process::Stdio::piped());
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    cmd.kill_on_drop(true);
-
-    let mut child = cmd.spawn().map_err(|e| format!("spawn 失败：{e}"))?;
-    let mut stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let env = build_agent_env(&ctx.agent_id, &current_env());
+    let mut child = crate::platform::proc::spawn_tree(&exe, &args, cwd, &env)
+        .map_err(|e| format!("spawn 失败：{e}"))?;
+    let mut stdin = child.stdin().take();
+    let stdout = child.stdout().take();
+    let stderr = child.stderr().take();
     let child = Arc::new(tokio::sync::Mutex::new(child));
     let cancel_flag = Arc::new(AtomicBool::new(false));
     if let Ok(mut slot) = ctx.cancel_slot.lock() {
@@ -612,10 +598,7 @@ async fn spawn_and_collect(
                     _ => {}
                 }
                 seq += 1;
-                let _ = app_handle.emit(
-                    "agent://event",
-                    json!({"sessionKey": session_key, "seq": seq, "event": ev}),
-                );
+                let _ = crate::events::emit_agent(&app_handle, &session_key, seq, &ev);
             }
         }
     }

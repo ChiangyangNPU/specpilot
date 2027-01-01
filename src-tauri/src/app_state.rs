@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
-use tokio::process::Child;
-
 use crate::pipeline::engine::RunCommand;
+use crate::platform::proc::TreeChild;
 use crate::store::Store;
 use crate::terminal::TerminalSession;
 use crate::workspace::watch::WorkspaceWatcher;
@@ -17,7 +16,7 @@ pub type TerminalMap = Arc<Mutex<HashMap<String, Arc<TerminalSession>>>>;
 
 /// 一个进行中的对话回合（用于停止/取消）。
 pub struct ActiveChat {
-    pub child: Arc<tokio::sync::Mutex<Child>>,
+    pub child: Arc<tokio::sync::Mutex<TreeChild>>,
     pub cancelled: Arc<AtomicBool>,
 }
 
