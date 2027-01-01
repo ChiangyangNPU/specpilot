@@ -37,6 +37,14 @@ jobs:
       - name: i18n 扫描（NFR-7）
         run: node scripts/check-i18n.mjs --fixture
 
+      # Tauri generate_context! 编译期要求 frontendDist（../dist）存在；
+      # Rust 检查/单测阶段先用占位文件满足 codegen，完整前端构建在末尾执行。
+      - name: 前端 dist 占位（供 Tauri 编译期 codegen）
+        shell: bash
+        run: |
+          mkdir -p dist
+          printf '<!doctype html><html><body></body></html>\n' > dist/index.html
+
       - name: Rust fmt
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
