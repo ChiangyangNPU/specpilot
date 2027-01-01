@@ -1,0 +1,123 @@
+//! CLI 跨平台发现：显式路径 → PATH（Windows 展开 PATHEXT）→ npm 全局 bin → 固定候选。
+
+use std::path::{Path, PathBuf};
+
+const FIXED_CANDIDATES_UNIX: &[&str] = &[
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    "~/.local/bin",
+    "~/.npm-global/bin",
+];
+
+/// PATH 中可执行文件查找（Windows 上尝试 PATHEXT 后缀）。
+pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
+    let exts: Vec<String> = if cfg!(windows) {
+        let pathext =
+            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+        let mut v: Vec<String> = vec![String::new()];
+        v.extend(
+            pathext
+                .split(';')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase()),
+        );
+        v
+    } else {
+        vec![String::new()]
+    };
+    for dir in std::env::split_paths(path_var) {
+        for ext in &exts {
+            let mut fname = name.to_string();
+            if !ext.is_empty() && !fname.to_ascii_lowercase().ends_with(ext.as_str()) {
+                fname.push_str(ext);
+            }
+            let cand = dir.join(&fname);
+            if cand.is_file() && is_executable_candidate(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn is_executable_candidate(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        p.is_file()
+    }
+}
+
+/// 自定义 PATH 参数的查找（测试用；不读 `which` crate 以保持行为可测）。
+pub fn find_cli(name: &str, path_var: Option<&str>) -> Option<PathBuf> {
+    let path = match path_var {
+        Some(p) => p.to_string(),
+        None => crate::platform::env::augmented_path(&std::env::var("PATH").unwrap_or_default()),
+    };
+    if let Some(found) = find_in_path(name, &path) {
+        return Some(found);
+    }
+    if let Ok(found) = which::which(name) {
+        return Some(found);
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var("HOME").ok();
+        for base in FIXED_CANDIDATES_UNIX {
+            let dir = if let Some(rest) = base.strip_prefix("~/") {
+                match &home {
+                    Some(h) => PathBuf::from(h).join(rest),
+                    None => continue,
+                }
+            } else {
+                PathBuf::from(base)
+            };
+            let cand = dir.join(name);
+            if is_executable_candidate(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_executable_in_custom_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fakeclaude");
+        std::fs::write(&bin, "#!/bin/sh\necho fake\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows: 生成 .cmd
+            let bin = dir.path().join("fakeclaude.cmd");
+            std::fs::write(&bin, "@echo off\r\necho fake\r\n").unwrap();
+        }
+        let path = dir.path().to_string_lossy().to_string();
+        let found = find_cli("fakeclaude", Some(&path));
+        assert!(found.is_some(), "should find fakeclaude in custom path");
+        let not_found = find_cli("definitely-not-a-real-cli-xyz", Some(&path));
+        assert!(not_found.is_none());
+    }
+
+    #[test]
+    fn missing_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().to_string();
+        assert!(find_cli("nope-xyz-123", Some(&path)).is_none());
+    }
+}

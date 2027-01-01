@@ -1,0 +1,49 @@
+[package]
+name = "specpilot"
+version = "0.0.1"
+description = "SpecPilot 个人研发工作台"
+authors = ["SpecPilot"]
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "specpilot_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+# 自动更新原语（签名校验 / 下载 / 安装）；端点与公钥见 tauri.conf.json plugins.updater
+tauri-plugin-updater = "2"
+# 版本号解析/比较：自定义更新比较器识别 -Fix-N 热修复（见 updater.rs is_update）
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "process", "sync", "time", "macros", "fs", "io-util"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+toml = "1"
+notify = "9"
+ignore = "0.4"
+portable-pty = "0.9"
+process-wrap = { version = "11", features = ["tokio1"] }
+which = "8"
+async-trait = "0.1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+regex = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"

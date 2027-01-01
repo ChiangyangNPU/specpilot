@@ -1,0 +1,29 @@
+# 更新日志
+
+本文件记录 SpecPilot 的版本发布历史，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。
+发版前把 `[Unreleased]` 改为 `[x.y.z] - YYYY-MM-DD`（版本号与 package.json 一致）。
+
+## [Unreleased]
+
+### 新增
+
+- **个人研发工作台**：打开项目目录、最近项目、受 `.gitignore` 管理的目录树（按目录层级折叠展开、路径过滤、显示 node_modules 开关）、CodeMirror 6 多标签编辑器（按语言高亮、保存、未保存圆点、快捷打开）
+- **Agent 对话**：Claude Code / Codex CLI 探测（版本、登录态、沙箱提示）、会话管理与流式对话、Markdown 渲染、工具调用卡片、停止生成；支持 CC Switch 自定义供应商配置的 Codex 登录判定
+- **SpecPilot 流水线引擎**：TOML 流水线定义解析与校验、内置 19 阶段 SpecPilot 流水线、状态机（线性推进、on_fail 轮次、熔断与重置、澄清、检查点、逐任务验证、回滚、续跑）、Rust 原生门禁引擎、Skill 源拉取（Gitee→GitHub 兜底）与快照、worktree 并行隔离调度
+- **三栏工作台**：左会话栏 / 中间主区 / 右侧文件树与 Git 面板，圆角卡片布局；栏宽可拖拽调整并持久化；左右侧栏可显示/隐藏并持久化
+- **内容区页签**：对话 / 流水线 / 编辑器 / 终端分色背景与选中高亮；右键菜单（新建会话、保存/关闭文件、终端管理、刷新运行）；多终端标签（xterm.js + portable-pty）
+- **Git 改动面板**：改动列表、diff、放弃更改、提交、初始化 Git、worktree 分支合并/清理
+- **设置**：自绘标题栏（Mac 镜像红绿灯、Windows 自绘窗口控制）、主题配色预设（简约白 / 深色 / 护眼米黄 / 护眼绿 / 液态玻璃 / 液态玻璃 Pro）与深浅切换、主题切换按钮、设置弹窗拖拽/固定尺寸/滚动联动、关于页（GitHub / Gitee / 邮箱 / 第三方许可）、中英文语言切换、快捷键帮助弹窗（`Mod+/`）
+- **应用标识**：纸飞机图标 `src/assets/mark.svg` 唯一矢量源，Tauri CLI 导出 PNG/ICO/ICNS 及 Windows Store 图标
+- **应用内更新**：`tauri-plugin-updater` + minisign 签名校验、Gitee/GitHub 双源端点、自定义 `-Fix-N` 版本比较、后台自动检查开关、检查/下载/安装流程、更新重启前保存未保存编辑器标签的握手、签名发版构建与 `latest.json` 生成脚本
+
+### 修复
+
+- 文件树点击打开文件后未切换到编辑器视图，导致点击无反应
+- `codex login status` 对 CC Switch 自定义供应商误报未登录，改为结合 `~/.codex/config.toml` 判断
+- GUI 启动时 PATH 缺少 `/opt/homebrew/bin` 导致 Codex CLI 探测失败
+
+### 工程与质量
+
+- Rust 单元测试 148 例、前端 vitest 49 例；fmt / clippy / tsc / eslint / check-i18n 全绿
+- 打包产物：`SpecPilot.app`（ad-hoc 签名，未做 Apple 公证）与 `.dmg`

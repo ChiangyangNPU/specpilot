@@ -1,0 +1,31 @@
+#!/bin/sh
+# 提交前门禁（与 CI 的 rust / check job 对齐）：
+# - 有 src-tauri/**/*.rs 改动 → cargo fmt --check
+# - 有前端/脚本改动 → tsc --noEmit
+# 只查暂存区涉及的语言；跳过用 git commit --no-verify。
+# 启用：git config core.hooksPath .githooks（npm install 的 prepare 会自动配置）
+set -e
+
+if [ -x "$HOME/.cargo/bin/cargo" ]; then
+  PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACM)
+
+if printf '%s\n' "$STAGED" | grep -qE '^src-tauri/.*\.rs$'; then
+  echo "[pre-commit] cargo fmt --check"
+  if ! cargo fmt --manifest-path src-tauri/Cargo.toml --check; then
+    echo "✖ Rust 格式不符合 rustfmt。修复：cargo fmt --manifest-path src-tauri/Cargo.toml" >&2
+    exit 1
+  fi
+fi
+
+if printf '%s\n' "$STAGED" | grep -qE '(\.(ts|tsx|mts|cts|mjs|cjs)$)|(^package(-lock)?\.json$)|(^tsconfig.*\.json$)'; then
+  echo "[pre-commit] tsc --noEmit"
+  if ! npx tsc --noEmit; then
+    echo "✖ 类型检查失败（见上方 tsc 输出）" >&2
+    exit 1
+  fi
+fi
+
+echo "[pre-commit] OK"

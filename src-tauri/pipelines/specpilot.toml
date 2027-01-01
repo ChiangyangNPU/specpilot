@@ -1,0 +1,293 @@
+# SpecPilot 内置流水线定义（只读，include_str! 嵌入）。
+# 阶段顺序即线性顺序；修复阶段（entry = "on_fail"）只能经 on_fail 进入。
+[meta]
+id = "specpilot"
+name = "SpecPilot"
+version = "1.0.0"
+max_fix_rounds = 2
+enabled = true
+
+[[stages]]
+id = "bootstrap"
+name = "启动"
+kind = "agent"
+ui_group = "bootstrap"
+inputs = ["AGENTS.md?", "README.md?", "docs/lessons.md?"]
+outputs = ["docs/00-constitution.md"]
+prompt = """
+阅读项目根目录中的约束来源（AGENTS.md、README、CI 配置等）并提炼项目约束。
+参考模板：{{skill:references/01-srs-template.md}}
+写出 docs/00-constitution.md：技术栈边界、规范要点、质量底线三节。
+用户需求（背景）：{{requirement}}
+最后以状态块收尾（STATUS: DONE）。
+"""
+[stages.gates]
+preset = "constitution"
+
+[[stages]]
+id = "requirements"
+name = "需求分析"
+kind = "agent"
+ui_group = "requirements"
+max_clarifications = 2
+inputs = ["docs/00-constitution.md", "docs/lessons.md?"]
+outputs = ["docs/01-srs.md"]
+prompt = """
+按以下模板生成 docs/01-srs.md（需求规格说明书，含用例图、流程图、界面与交互、功能需求与可验证验收标准）。
+模板：
+{{skill:references/01-srs-template.md}}
+项目约束（遵守）：
+{{input:docs/00-constitution.md}}
+用户需求：{{requirement}}
+如果信息不足，可一次性提出澄清问题，以状态块 STATUS: NEED_INPUT 加 QUESTIONS（每行 Q: 开头）收尾；最多 2 轮。
+最后以状态块收尾（STATUS: DONE）。
+"""
+on_fail = { target = "requirements", max_rounds = 2, on_exhausted = "pause" }
+[stages.gates]
+preset = "gate1"
+
+[[stages]]
+id = "cp1"
+name = "检查点 1：确认 SRS"
+kind = "checkpoint"
+ui_group = "cp1"
+document = "docs/01-srs.md"
+[[stages.summary]]
+title = "功能清单与验收标准"
+from = "doc:docs/01-srs.md#功能需求"
+[[stages.summary]]
+title = "按默认值处理的假设"
+from = "doc:docs/01-srs.md@3:已按默认值处理的假设"
+[[stages.reject_targets]]
+id = "revise"
+label = "要求修改"
+target = "requirements"
+requires_text = true
+reset_rounds = false
+
+[[stages]]
+id = "tag_srs"
+name = "打 SRS 基线 tag"
+kind = "command"
+ui_group = "cp1"
+command = "git tag srs-baseline-{{run.date}}-{{run.id.short}}"
+when = ["git_repo"]
+continue_on_fail = true
+
+[[stages]]
+id = "design"
+name = "设计"
+kind = "agent"
+ui_group = "design"
+inputs = ["docs/01-srs.md"]
+outputs = ["docs/02-design.md"]
+prompt = """
+仅依据 docs/01-srs.md 生成技术设计文档 docs/02-design.md，套用模板：
+{{skill:references/02-design-template.md}}
+SRS：
+{{input:docs/01-srs.md}}
+文末必须附需求覆盖对照表（逐条列出 FR / NFR 的落点）。最后以状态块收尾（STATUS: DONE）。
+"""
+on_fail = { target = "design", max_rounds = 2, on_exhausted = "pause" }
+[stages.gates]
+preset = "gate2"
+
+[[stages]]
+id = "review"
+name = "对抗式设计评审"
+kind = "review"
+ui_group = "review"
+inputs = ["docs/01-srs.md", "docs/02-design.md"]
+target = "design"
+max_rounds = 2
+on_fail = { target = "design", max_rounds = 2, on_exhausted = "pause" }
+prompt = """
+以对抗式评审员身份找出覆盖缺口、过度设计、接口矛盾、时序漏洞。输入只有当前目录中的 01-srs.md 与 02-design.md。
+输出发现表（F-1 起），状态块中 FINDINGS 填未处理发现数。
+"""
+
+[[stages]]
+id = "tasks"
+name = "任务拆解"
+kind = "agent"
+ui_group = "tasks"
+session = "reuse:design"
+inputs = ["docs/02-design.md"]
+outputs = ["docs/03-tasks.md"]
+prompt = """
+以 docs/02-design.md 为依据生成 docs/03-tasks.md（模板：{{skill:references/03-tasks-template.md}}），
+含「任务与需求对照」表覆盖全部 FR / NFR。设计文档：
+{{input:docs/02-design.md}}
+最后以状态块收尾（STATUS: DONE）。
+"""
+on_fail = { target = "tasks", max_rounds = 2, on_exhausted = "pause" }
+[stages.gates]
+preset = "tasks_check"
+
+[[stages]]
+id = "freeze"
+name = "冻结测试用例"
+kind = "agent"
+ui_group = "freeze"
+isolation = "context_dir"
+inputs = ["docs/01-srs.md", "docs/02-design.md"]
+outputs = ["docs/04-test-cases.md"]
+prompt = """
+仅依据 SRS 与设计文档反向生成冻结测试用例 docs/04-test-cases.md，套用模板：
+{{skill:references/04-test-cases-template.md}}
+SRS：
+{{input:docs/01-srs.md}}
+设计文档：
+{{input:docs/02-design.md}}
+要求覆盖全部验收标准，每条用例写清失效检测点，并附覆盖矩阵。最后以状态块收尾（STATUS: DONE）。
+"""
+on_fail = { target = "freeze", max_rounds = 2, on_exhausted = "pause" }
+[stages.gates]
+preset = "gate3"
+
+[[stages]]
+id = "code"
+name = "编码"
+kind = "agent"
+ui_group = "code"
+inputs = ["docs/02-design.md", "docs/03-tasks.md", "docs/04-test-cases.md"]
+outputs = ["docs/05-dev-doc.md"]
+prompt = """
+按 docs/03-tasks.md 顺序实现项目，遵守 docs/02-design.md。完成后定稿 docs/05-dev-doc.md 与项目 README。
+并同步勾选 docs/03-tasks.md 的任务状态。
+每完成一个任务，以状态块收尾：STATUS: TASK_DONE + TASK: <任务 ID>。
+规范：{{skill:references/coding-checklist.md}}
+设计文档：{{input:docs/02-design.md}}
+任务清单：{{input:docs/03-tasks.md}}
+用例清单：{{input:docs/04-test-cases.md}}
+"""
+[stages.per_task]
+task_file = "docs/03-tasks.md"
+commands = ["build", "lint", "test"]
+max_fix_rounds = 2
+
+[[stages]]
+id = "tasks_check"
+name = "任务清单核对"
+kind = "gate"
+ui_group = "code"
+gate = "tasks_check"
+
+[[stages]]
+id = "fix"
+name = "缺陷修复"
+kind = "agent"
+entry = "on_fail"
+ui_group = "code"
+session = "reuse:code"
+inputs = []
+prompt = """
+根据工作台回传的失败信息（缺陷表或命令输出）修复问题，保持 docs 产物与代码一致。
+以状态块收尾（STATUS: DONE）。
+"""
+
+[[stages]]
+id = "build"
+name = "构建"
+kind = "command"
+ui_group = "code"
+command = "{{project.commands.build}}"
+on_fail = { target = "code", max_rounds = 3, on_exhausted = "pause" }
+
+[[stages]]
+id = "lint"
+name = "Lint"
+kind = "command"
+ui_group = "code"
+command = "{{project.commands.lint}}"
+on_fail = { target = "code", max_rounds = 3, on_exhausted = "pause" }
+
+[[stages]]
+id = "unittest"
+name = "单元测试"
+kind = "command"
+ui_group = "code"
+command = "{{project.commands.test}}"
+on_fail = { target = "code", max_rounds = 3, on_exhausted = "pause" }
+
+[[stages]]
+id = "test"
+name = "测试"
+kind = "agent"
+ui_group = "test"
+inputs = ["docs/04-test-cases.md"]
+outputs = ["docs/06-test-report.md"]
+prompt = """
+执行 docs/04-test-cases.md 中的全部用例并产出 docs/06-test-report.md（模板：{{skill:references/06-test-report-template.md}}）。
+用例清单：
+{{input:docs/04-test-cases.md}}
+最后以状态块收尾（STATUS: DONE）。
+"""
+on_fail = { target = "fix", max_rounds = 5, on_exhausted = "trip" }
+
+[[stages]]
+id = "final"
+name = "收敛核对"
+kind = "gate"
+ui_group = "test"
+gate = "gate_final"
+on_fail = { target = "code", max_rounds = 2, on_exhausted = "pause" }
+
+[[stages]]
+id = "cp2"
+name = "检查点 2：最终验收"
+kind = "checkpoint"
+ui_group = "cp2"
+document = "docs/06-test-report.md"
+accept_blocked = true
+[[stages.summary]]
+title = "测试报告结论"
+from = "doc:docs/06-test-report.md#执行概要"
+[[stages.summary]]
+title = "交付清单（模块与接口）"
+from = "doc:docs/05-dev-doc.md#模块实现清单"
+[[stages.summary]]
+title = "两分钟验收路径（本地运行指南）"
+from = "doc:docs/05-dev-doc.md#本地运行指南"
+[[stages.summary]]
+title = "非功能需求验证"
+from = "doc:docs/06-test-report.md#非功能需求验证"
+[[stages.summary]]
+title = "人工检查清单（BLOCKED 用例）"
+from = "doc:docs/06-test-report.md#阻塞用例清单"
+[[stages.reject_targets]]
+id = "new_requirement"
+label = "新需求"
+target = "requirements"
+requires_text = true
+reset_rounds = true
+[[stages.reject_targets]]
+id = "new_defect"
+label = "新缺陷"
+target = "test"
+requires_text = true
+reset_rounds = true
+
+[[stages]]
+id = "tag_delivered"
+name = "打交付 tag"
+kind = "command"
+ui_group = "cp2"
+command = "git tag delivered-{{run.date}}-{{run.id.short}}"
+when = ["git_repo"]
+continue_on_fail = true
+
+[[stages]]
+id = "retro"
+name = "复盘"
+kind = "agent"
+ui_group = "retro"
+inputs = ["docs/05-dev-doc.md", "docs/lessons.md?"]
+outputs = ["docs/lessons.md"]
+prompt = """
+复盘本次运行（模板参考：docs/05-dev-doc.md 中的记录），把经验教训追加到 docs/lessons.md。
+最后以状态块收尾（STATUS: DONE）。
+"""
+on_fail = { target = "retro", max_rounds = 1, on_exhausted = "pause" }
+[stages.gates]
+required_files = ["docs/lessons.md"]

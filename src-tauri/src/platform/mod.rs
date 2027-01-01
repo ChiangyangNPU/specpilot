@@ -1,0 +1,8 @@
+//! 平台相关工具：路径、换行、shell、环境变量、沙箱能力矩阵、CLI 发现。
+
+pub mod cli_find;
+pub mod env;
+pub mod eol;
+pub mod paths;
+pub mod sandbox;
+pub mod shell;

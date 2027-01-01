@@ -1,0 +1,53 @@
+# SpecPilot CI：macOS + Windows 双平台矩阵（NFR-1 / NFR-5）。
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 前端依赖
+        run: npm ci
+
+      - name: lint / typecheck / vitest
+        run: |
+          npm run lint
+          npx tsc --noEmit
+          npx vitest run
+
+      - name: i18n 扫描（NFR-7）
+        run: node scripts/check-i18n.mjs --fixture
+
+      - name: Rust fmt
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Rust clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Rust 单测（含门禁对齐，需要 skill 仓库）
+        shell: bash
+        run: |
+          git clone --depth 1 https://github.com/ChiangyangNPU/spec-pilot.git ../spec-pilot-skill-local || true
+          SPECPILOT_SKILL_DIR="$(pwd)/../spec-pilot-skill-local" cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: 构建前端与 Tauri 壳（冒烟）
+        run: npm run build

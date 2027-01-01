@@ -1,0 +1,368 @@
+# 发布工作流：推送 tag（v*）触发，Tauri 双平台签名构建并发布 GitHub + Gitee 双 Release。
+#
+# - build-tauri：macOS arm64 + Windows x64 并行，带 minisign 更新签名
+#   （Windows NSIS + .sig；macOS dmg + SpecPilot.app.tar.gz + .sig）
+# - publish：校验产物 → 生成 latest.json → 发布 GitHub Release → 同步 Gitee
+#   Release 与 Gitee master 的 releases/latest.json（raw 更新端点）
+#
+# 前置 Secret（GitHub 仓库 Settings → Secrets and variables → Actions）：
+# - TAURI_SIGNING_PRIVATE_KEY：~/.tauri/specpilot-updater.key 的内容（minisign 私钥）
+# - GITEE_TOKEN：Gitee 私人令牌（projects 权限）
+# GITHUB_TOKEN 由 Actions 自动提供。
+#
+# 注意：发布前把 CHANGELOG.md 的 [Unreleased] 转为 [<version>] - 日期（--strict 校验）；
+# 版本号须与 package.json / src-tauri/Cargo.toml / src-tauri/tauri.conf.json 一致，
+# tag 为 v<version>。详见 docs/打包发布.md。
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+          - os: windows-latest
+            platform: win
+    runs-on: ${{ matrix.os }}
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Validate release version
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAURI_VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          CARGO_VERSION=$(node -e "const fs=require('fs');const t=fs.readFileSync('src-tauri/Cargo.toml','utf8');const m=t.match(/^version = \"([^\"]+)\"/m);console.log(m?m[1]:'')")
+          TAG="v$VERSION"
+          if [ "$TAURI_VERSION" != "$VERSION" ] || [ "$CARGO_VERSION" != "$VERSION" ]; then
+            echo "::error::版本不一致: package.json=$VERSION tauri.conf=$TAURI_VERSION Cargo.toml=$CARGO_VERSION"
+            exit 1
+          fi
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "$TAG" ]; then
+            echo "::error::推送标签 $REF_NAME 与版本标签 $TAG 不一致"
+            exit 1
+          fi
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::缺少 Secret TAURI_SIGNING_PRIVATE_KEY（更新包签名私钥）"
+            exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Release tag: $TAG"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Build Tauri (signed)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            npm run dist:tauri:win:signed
+          else
+            npm run dist:tauri:mac:signed
+          fi
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          mkdir -p release
+          find src-tauri/target/release/bundle -type f \
+            \( -name '*.exe' -o -name '*.exe.sig' -o -name '*.dmg' \
+               -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \) \
+            -exec cp {} release/ \;
+          ls -la release/
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-release-${{ matrix.platform }}
+          path: |
+            release/*.exe
+            release/*.exe.sig
+            release/*.dmg
+            release/*.app.tar.gz
+            release/*.app.tar.gz.sig
+          retention-days: 7
+
+  publish:
+    needs: [build-tauri]
+    if: always() && needs.build-tauri.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Resolve release tag
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAURI_VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          TAG="v$VERSION"
+          if [ "$TAURI_VERSION" != "$VERSION" ]; then
+            echo "::error::package.json ($VERSION) 与 tauri.conf.json ($TAURI_VERSION) 版本不一致"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "$TAG" ]; then
+            echo "::error::推送标签 ${GITHUB_REF_NAME} 与版本标签 $TAG 不一致"
+            exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          pattern: tauri-release-*
+          merge-multiple: true
+      - name: List artifacts
+        run: find release -type f | sort
+      - name: Verify required artifacts
+        shell: bash
+        run: |
+          VERSION="${TAG#v}"
+          REQUIRED=(
+            "release/SpecPilot_${VERSION}_x64-setup.exe"
+            "release/SpecPilot_${VERSION}_x64-setup.exe.sig"
+            "release/SpecPilot_${VERSION}_aarch64.dmg"
+            "release/SpecPilot.app.tar.gz"
+            "release/SpecPilot.app.tar.gz.sig"
+          )
+          MISSING=0
+          for f in "${REQUIRED[@]}"; do
+            if [ -s "$f" ]; then
+              echo "OK: $f"
+            else
+              echo "::error::缺少必需的发布产物或文件为空: $f"
+              MISSING=1
+            fi
+          done
+          [ "$MISSING" -eq 0 ] || exit 1
+      - name: Extract release notes
+        run: node scripts/extract-release-notes.mjs --strict
+      - name: Make Tauri latest.json
+        run: |
+          WIN_SETUP=$(find release -name '*_x64-setup.exe' | head -1 || true)
+          MAC_TARGZ=$(find release -name '*.app.tar.gz' | head -1 || true)
+          ARGS=""
+          if [ -n "$WIN_SETUP" ]; then
+            ARGS="$ARGS --win-setup $WIN_SETUP --win-sig ${WIN_SETUP}.sig"
+          fi
+          if [ -n "$MAC_TARGZ" ]; then
+            ARGS="$ARGS --mac-sig ${MAC_TARGZ}.sig --mac-url-name $(basename "$MAC_TARGZ")"
+          fi
+          node scripts/make-tauri-latest.mjs $ARGS --out release/latest.json --tag "$TAG"
+          mkdir -p releases
+          cp release/latest.json releases/latest.json
+      - name: Publish to GitHub Release
+        run: |
+          echo "Publishing to GitHub Release: $TAG"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "$TAG" --notes-file .release-notes.md
+          gh release edit "$TAG" --draft=false
+          for f in release/*.dmg release/*.exe release/*.exe.sig \
+                   release/*.app.tar.gz release/*.app.tar.gz.sig release/latest.json; do
+            [ -f "$f" ] || continue
+            gh release upload "$TAG" "$f" --clobber
+          done
+          gh release view "$TAG" --json isDraft,assets > /tmp/gh-release.json
+          MISSING=0
+          if node -e "process.exit(JSON.parse(require('fs').readFileSync('/tmp/gh-release.json','utf8')).isDraft ? 0 : 1)"; then
+            echo "::error::GitHub Release 仍为 draft 状态"
+            MISSING=1
+          fi
+          for f in release/*.dmg release/*.exe release/*.exe.sig \
+                   release/*.app.tar.gz release/*.app.tar.gz.sig release/latest.json; do
+            [ -f "$f" ] || continue
+            name=$(basename "$f")
+            if ! node -e "
+              const r = JSON.parse(require('fs').readFileSync('/tmp/gh-release.json','utf8'))
+              process.exit((r.assets || []).some(a => a.name === process.argv[1]) ? 0 : 1)
+            " "$name"; then
+              echo "::error::GitHub 附件缺失: $name"
+              MISSING=1
+            fi
+          done
+          [ "$MISSING" -eq 0 ] || exit 1
+          echo "GitHub Release 已发布且附件齐全"
+      - name: Upload to Gitee
+        timeout-minutes: 355
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_OWNER: ChiangyangNPU
+          GITEE_REPO: specpilot
+        run: |
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "::error::GITEE_TOKEN is not set（GitHub 仓库 Secrets 配置）"
+            exit 1
+          fi
+          echo "Publishing to Gitee tag: $TAG"
+
+          # 1) 元数据推到 Gitee master 的 releases/latest.json（raw 更新端点）
+          clone_ok=0
+          for attempt in 1 2 3; do
+            rm -rf /tmp/gitee-meta
+            if git clone --depth 1 "https://oauth2:${GITEE_TOKEN}@gitee.com/$GITEE_OWNER/$GITEE_REPO.git" /tmp/gitee-meta; then
+              clone_ok=1
+              break
+            fi
+            echo "::warning::Gitee 仓库克隆失败（第 $attempt 次），$((attempt * 20))s 后重试"
+            sleep $((attempt * 20))
+          done
+          if [ "$clone_ok" != 1 ]; then
+            echo "::error::Gitee 仓库克隆失败（3 次重试均未成功）"
+            exit 1
+          fi
+          mkdir -p /tmp/gitee-meta/releases
+          cp releases/latest.json /tmp/gitee-meta/releases/latest.json
+          git -C /tmp/gitee-meta config user.name "github-actions[bot]"
+          git -C /tmp/gitee-meta config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C /tmp/gitee-meta add releases/latest.json
+          if git -C /tmp/gitee-meta diff --cached --quiet; then
+            echo "元数据无变化，跳过推送"
+          else
+            git -C /tmp/gitee-meta commit -m "chore: update release metadata for $TAG"
+            push_ok=0
+            for attempt in 1 2 3; do
+              if git -C /tmp/gitee-meta push origin master; then
+                push_ok=1
+                break
+              fi
+              echo "::warning::Gitee 元数据推送失败（第 $attempt 次），$((attempt * 20))s 后重试"
+              sleep $((attempt * 20))
+            done
+            if [ "$push_ok" != 1 ]; then
+              echo "::error::Gitee 元数据推送失败（3 次重试均未成功）"
+              exit 1
+            fi
+          fi
+
+          # 2) 创建（或复用）Gitee Release
+          RELEASE_ID=$(curl -s -A "Mozilla/5.0 (compatible; specpilot-release-bot/1.0)" \
+            "https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases/tags/$TAG" \
+            | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{console.log(JSON.parse(d).id||'')}catch{console.log('')}})")
+          if [ -n "$RELEASE_ID" ]; then
+            echo "复用已存在的 Gitee Release ID: $RELEASE_ID"
+          else
+            RELEASE_BODY=$(cat .release-notes.md 2>/dev/null || echo "See GitHub Release for details")
+            for attempt in 1 2 3; do
+              RELEASE_RESP=$(curl -s -A "Mozilla/5.0 (compatible; specpilot-release-bot/1.0)" -X POST \
+                "https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases" \
+                -F "access_token=$GITEE_TOKEN" \
+                -F "tag_name=$TAG" \
+                -F "name=$TAG" \
+                --form-string "body=$RELEASE_BODY" \
+                -F "target_commitish=master" || true)
+              RELEASE_ID=$(echo "$RELEASE_RESP" | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{console.log(JSON.parse(d).id||'')}catch{console.log('')}})")
+              [ -n "$RELEASE_ID" ] && break
+              echo "::warning::创建 Gitee Release 失败（第 $attempt 次），$((attempt * 20))s 后重试"
+              sleep $((attempt * 20))
+            done
+            if [ -z "$RELEASE_ID" ]; then
+              echo "::error::创建 Gitee Release 失败，响应: $RELEASE_RESP"
+              exit 1
+            fi
+            echo "Created Gitee Release ID: $RELEASE_ID"
+          fi
+
+          # 3) 上传附件（大文件并行；重试 4 次；低速保护）
+          upload_asset() {
+            local f="$1" name size_mb attempt code
+            name=$(basename "$f")
+            size_mb=$(( $(stat -c%s "$f") / 1024 / 1024 ))
+            for attempt in 1 2 3 4; do
+              echo "Uploading $name (${size_mb}MB) to Gitee Release (attempt $attempt)"
+              code=$(curl -s -A "Mozilla/5.0 (compatible; specpilot-release-bot/1.0)" \
+                --connect-timeout 60 \
+                --speed-limit 512 --speed-time 900 \
+                -o "/tmp/attach-${name}.json" -w "%{http_code}" -X POST \
+                "https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases/$RELEASE_ID/attach_files" \
+                -F "access_token=$GITEE_TOKEN" \
+                -F "file=@$f" || true)
+              code="${code:-000}"
+              if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
+                echo "$code" > "/tmp/attach-${name}.code"
+                return 0
+              fi
+              echo "::warning::$name 上传失败（HTTP $code），15s 后重试"
+              sleep 15
+            done
+            echo "$code" > "/tmp/attach-${name}.code"
+          }
+
+          for f in release/*.dmg release/*.exe; do
+            [ -f "$f" ] && upload_asset "$f" &
+          done
+          wait
+          for f in release/*.sig release/*.app.tar.gz release/latest.json; do
+            [ -f "$f" ] || continue
+            upload_asset "$f"
+          done
+
+          ATTACH_FAILED=0
+          for f in release/*.dmg release/*.exe release/*.sig \
+                   release/*.app.tar.gz release/latest.json; do
+            [ -f "$f" ] || continue
+            name=$(basename "$f")
+            HTTP_CODE=$(cat "/tmp/attach-${name}.code" 2>/dev/null || echo "000")
+            if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+              echo "::error::Gitee 附件上传失败 $name (HTTP $HTTP_CODE): $(cat "/tmp/attach-${name}.json" 2>/dev/null)"
+              ATTACH_FAILED=1
+            else
+              echo "OK: $name"
+            fi
+          done
+          [ "$ATTACH_FAILED" -eq 0 ] || exit 1
+
+          # 4) 上传后校验（API 列表 + 下载端点兜底）
+          REMOTE_ASSETS=""
+          for attempt in 1 2 3; do
+            REMOTE_ASSETS=$(curl -s -A "Mozilla/5.0 (compatible; specpilot-release-bot/1.0)" \
+              "https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO/releases/$RELEASE_ID" \
+              | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{const r=JSON.parse(d);console.log((r.assets||[]).map(a=>a.name).join('\\n'))}catch{console.log('')}})")
+            [ -n "$REMOTE_ASSETS" ] && break
+            echo "::warning::Gitee 附件列表获取失败（第 $attempt 次），20s 后重试"
+            sleep 20
+          done
+          MISSING=0
+          for f in release/*.dmg release/*.exe release/*.sig \
+                   release/*.app.tar.gz release/latest.json; do
+            [ -f "$f" ] || continue
+            name=$(basename "$f")
+            present=0
+            if printf '%s\n' "$REMOTE_ASSETS" | grep -qx "$name"; then
+              present=1
+            else
+              code=$(curl -s -o /dev/null -w "%{http_code}" -I -L --max-time 30 \
+                "https://gitee.com/$GITEE_OWNER/$GITEE_REPO/releases/download/$TAG/$name" || true)
+              if [ "$code" = "200" ]; then
+                present=1
+                echo "::warning::$name 不在 API 列表中，但下载端点 200，按已上传处理"
+              fi
+            fi
+            if [ "$present" != 1 ]; then
+              echo "::error::Gitee 附件缺失: $name"
+              MISSING=1
+            fi
+          done
+          [ "$MISSING" -eq 0 ] || exit 1
+          echo "Gitee 发布完成（安装包 + 元数据，附件经 API 校验齐全）"
