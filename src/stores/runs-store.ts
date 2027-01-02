@@ -196,6 +196,7 @@ interface RunsState {
     model?: string | null;
     permission?: string;
     useWorktree?: boolean;
+    confirmSandboxUnavailable?: boolean;
   }) => Promise<void>;
   selectRun: (runId: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
@@ -260,9 +261,10 @@ export const useRunsStore = create<RunsState>((set, get) => ({
     model = null,
     permission = "workspace_auto",
     useWorktree = false,
+    confirmSandboxUnavailable = false,
   }) {
     try {
-      // title 为 null 时后端取需求前 24 字作标题；无沙箱平台直接确认继续
+      // title 为 null 时后端取需求前 24 字作标题；无沙箱平台须由调用方确认后传 confirmSandboxUnavailable=true
       const res = await call<{ runId: string }>("start_run", {
         req: {
           projectId,
@@ -273,7 +275,7 @@ export const useRunsStore = create<RunsState>((set, get) => ({
           permission,
           useWorktree,
           title: null,
-          confirmSandboxUnavailable: true,
+          confirmSandboxUnavailable,
         },
       });
       set({

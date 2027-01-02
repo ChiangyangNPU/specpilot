@@ -213,6 +213,7 @@ export const enUS: Record<MessageKey, string> = {
   "quickOpen.empty": "No matching files",
   "confirm.deleteSession": "Delete this session and all its messages?",
   "confirm.fullAuto": "Full-auto lets the agent run commands without restrictions. Continue?",
+  "confirm.sandboxUnavailable": "This platform has no command sandbox, so agent commands are unrestricted. Start the run anyway?",
   "confirm.merge": "Fast-forward merge branch {branch} into the current branch?",
   "confirm.cleanupWorktree": "Remove the worktree of branch {branch} and delete the branch?",
   "agent.permission.workspaceAuto": "Auto in workspace",

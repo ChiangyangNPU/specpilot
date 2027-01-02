@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "../i18n";
+import { confirmDanger } from "../lib/confirm";
 import { call } from "../lib/ipc";
 import { useAppStore } from "../stores/app-store";
 import {
@@ -385,17 +386,30 @@ export default function PipelineView() {
   }, [current, loadRuns]);
 
   const grouped = useMemo(() => (currentRun ? groupStages(currentRun.stages) : []), [currentRun]);
+  // 当前所选 Agent 是否缺少命令沙箱（如 Windows 上的 claude / codex）：需横幅提示并在启动前确认
+  const sandboxUnavailable =
+    agents.find((a) => a.id === agentId)?.sandbox === "unavailable";
 
   /**
    * 发起运行：提交前先清空输入框，避免等待期间重复提交；启动后刷新运行列表。
+   * 所选 Agent 无命令沙箱时先二次确认，确认后才允许启动（对应后端 confirmSandboxUnavailable）。
    *
    * @author chiangyang
    */
   const onStart = async () => {
     if (!current || !requirement.trim()) return;
+    const confirmed = !sandboxUnavailable || confirmDanger(t("confirm.sandboxUnavailable"));
+    if (!confirmed) return;
     const req = requirement.trim();
     setRequirement("");
-    await startRun({ projectId: current.id, requirement: req, agentId, pipelineId, useWorktree });
+    await startRun({
+      projectId: current.id,
+      requirement: req,
+      agentId,
+      pipelineId,
+      useWorktree,
+      confirmSandboxUnavailable: confirmed,
+    });
     void loadRuns(current.id);
   };
 
@@ -443,6 +457,7 @@ export default function PipelineView() {
             />
             {t("pipeline.worktree")}
           </label>
+          {sandboxUnavailable && <div className="error-banner">{t("agent.sandboxUnavailable")}</div>}
         </div>
         {error && <div className="error-banner">{error}</div>}
         {!currentRun ? (

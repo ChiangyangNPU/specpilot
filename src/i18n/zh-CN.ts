@@ -211,6 +211,7 @@ export const zhCN = {
   "quickOpen.empty": "没有匹配的文件",
   "confirm.deleteSession": "确定删除该会话及其全部消息？",
   "confirm.fullAuto": "开启“完全自动”后 Agent 可不受限执行命令，确定继续？",
+  "confirm.sandboxUnavailable": "当前平台不提供命令沙箱，Agent 命令将不受限制，确定启动运行吗？",
   "confirm.merge": "确定将分支 {branch} fast-forward 合并到当前分支？",
   "confirm.cleanupWorktree": "确定清理分支 {branch} 的 worktree 并删除该分支？",
   "agent.permission.workspaceAuto": "工作区内自动",

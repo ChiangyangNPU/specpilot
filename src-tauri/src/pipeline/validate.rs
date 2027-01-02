@@ -290,7 +290,7 @@ pub fn index_map(def: &PipelineDefinition) -> HashMap<&str, usize> {
         .collect()
 }
 
-/// 未使用的辅助：判断阶段是否为 agent 且声明了 outputs（供引擎快照提交使用）。
+/// 未使用的辅助：判断阶段是否声明了 outputs（不检查阶段 kind）。
 ///
 /// @author chiangyang
 pub fn has_outputs(stage: &Stage) -> bool {

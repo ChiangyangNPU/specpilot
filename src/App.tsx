@@ -38,17 +38,20 @@ export default function App() {
     void loadSettings();
   }, [refreshAgents, loadSettings]);
 
-  // 深浅模式：system 跟随系统，dark/light 显式设置 data-theme
+  // 深浅模式：system 跟随系统并监听系统切换，dark/light 显式设置 data-theme
   useEffect(() => {
     const theme = settings?.appearance.theme ?? "system";
     const root = document.documentElement;
     if (theme === "system") {
-      // 只在 settings 变化时读一次 matchMedia，不监听系统主题切换
-      const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
-      root.setAttribute("data-theme", prefersDark ? "dark" : "light");
-    } else {
-      root.setAttribute("data-theme", theme);
+      const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+      const apply = () =>
+        root.setAttribute("data-theme", mq?.matches ? "dark" : "light");
+      apply();
+      if (!mq?.addEventListener) return;
+      mq.addEventListener("change", apply);
+      return () => mq.removeEventListener("change", apply);
     }
+    root.setAttribute("data-theme", theme);
   }, [settings]);
 
   // 主题预设（7 套配色）：挂在 html[data-preset]，与深浅模式正交

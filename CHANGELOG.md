@@ -33,6 +33,10 @@
 - Windows 上 npm 全局 bin 的无扩展名 sh shim 被当作可执行文件优先命中（执行报 os error 193），Claude / Codex 显示"探测失败"、流水线与对话同样起不来；改为只按 PATHEXT 命中 `.cmd`
 - Windows 启动时界面卡住并连续弹出控制台黑窗：Agent 探测是同步命令在主线程执行、所有子进程未设 `CREATE_NO_WINDOW`、App 与欢迎页各探测一次；探测改为工作线程执行、子进程（检测 / 流水线 / git）统一隐藏窗口、启动只探测一次
 - Windows PATH 补齐 `%APPDATA%\npm` 与 `%LOCALAPPDATA%\pnpm`
+- 流水线 agent / command 阶段的 `[stages.gates]` 后置门禁此前未接线（`constitution` / `gate1` / `gate2` / `gate3` / `tasks` / `retro` 的 `required_files` 全部不生效）；现按设计在阶段通过后评估并落库 `gate_results`、推送 `gate://result`，失败按 `on_fail` 回传；内置 tasks 阶段改用 `tasks` preset（必需文件 03 + G3-9 任务对照 + 自检勾选），并修正 G3-9 在覆盖矩阵缺失时被跳过的问题
+- 无命令沙箱的平台（Windows 上的 claude / codex）启动流水线前须用户确认：后端校验 `confirmSandboxUnavailable`，前端在流水线发起区显示横幅并经二次确认后才启动
+- `start_run` 在 `useWorktree` 创建 worktree 失败时不再遗留 queued 孤儿运行记录与残留 `active_runs` 项（worktree 创建提前到落库之前）
+- 系统主题切换时 `theme = system` 的深浅模式实时跟随（监听 `prefers-color-scheme` change）；设置页切换 Agent 权限失败的提示不再复用 Skill 的 `skillError`
 - Claude 未登录（`subtype=success` 但 `is_error=true`）正确判为 `AGENT_NOT_LOGGED_IN`；Codex `turn.*` 标记不再产生 Unknown
 - 脱敏正则修复带环境前缀的键值漏遮（如 `OPENAI_API_KEY=...`）
 - 补齐 `events.rs` 事件常量/发射封装、`logging.rs` 按天轮转日志（保留 7 天）、BLOCKED 处置写回 `mark_blocked_accepted` + roundtrip 测试、`platform/proc.rs` 进程树管理（进程组/Job Object）与取消/超时测试

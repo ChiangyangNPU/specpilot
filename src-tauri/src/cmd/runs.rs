@@ -179,6 +179,20 @@ pub fn start_run(
             format!("unknown agent: {}", req.agent_id),
         ));
     }
+    // 无命令沙箱的平台（当前 Windows 上的 claude / codex）：启动前须用户显式确认
+    if crate::platform::sandbox::capability_current(&req.agent_id)
+        == crate::platform::sandbox::SandboxCapability::Unavailable
+        && !req.confirm_sandbox_unavailable
+    {
+        return Err(AppError::new(
+            ErrorCode::ValidationFailed,
+            "sandbox unavailable: user confirmation required",
+        )
+        .with_details(json!({
+            "field": "confirmSandboxUnavailable",
+            "agentId": req.agent_id
+        })));
+    }
     let row = {
         let store = state
             .store
@@ -245,6 +259,26 @@ pub fn start_run(
         ));
     }
 
+    // worktree 隔离：先创建 worktree（失败直接返回，不落库），避免留下孤儿 queued 运行记录
+    let mut worktree = false;
+    let mut run_root = project_root;
+    if req.use_worktree {
+        if !crate::gitx::is_repo(&run_root) {
+            return Err(AppError::new(
+                ErrorCode::GitNotRepo,
+                "useWorktree requires a git repository",
+            ));
+        }
+        let wt = state
+            .data_dir
+            .join("worktrees")
+            .join(format!("proj-{}", req.project_id))
+            .join(&run_id);
+        crate::gitx::worktree_add(&run_root, &run_id, &wt)?;
+        run_root = wt;
+        worktree = true;
+    }
+
     let initial = RunState::initial(&def, &run_id);
     let title = req
         .title
@@ -281,24 +315,6 @@ pub fn start_run(
             .lock()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "runs lock"))?;
         map.insert(run_id.clone(), tx.clone());
-    }
-    let mut worktree = false;
-    let mut run_root = project_root;
-    if req.use_worktree {
-        if !crate::gitx::is_repo(&run_root) {
-            return Err(AppError::new(
-                ErrorCode::GitNotRepo,
-                "useWorktree requires a git repository",
-            ));
-        }
-        let wt = state
-            .data_dir
-            .join("worktrees")
-            .join(format!("proj-{}", req.project_id))
-            .join(&run_id);
-        crate::gitx::worktree_add(&run_root, &run_id, &wt)?;
-        run_root = wt;
-        worktree = true;
     }
     // 并发上限（settings.general.maxParallel，默认 3）
     let max_parallel: usize = state

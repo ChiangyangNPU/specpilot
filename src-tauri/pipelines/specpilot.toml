@@ -122,7 +122,7 @@ prompt = """
 """
 on_fail = { target = "tasks", max_rounds = 2, on_exhausted = "pause" }
 [stages.gates]
-preset = "tasks_check"
+preset = "tasks"
 
 [[stages]]
 id = "freeze"

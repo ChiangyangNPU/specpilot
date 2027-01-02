@@ -156,30 +156,35 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
 
     // 6) 覆盖矩阵（G3-* / GF-3）
     if let Some(cov) = &spec.coverage {
-        if let Some(tc) = doc(&mut cache, &ctx.docs, &cov.matrix_file) {
-            // G3-9 任务对照（即使矩阵缺失也应检查，独立于 TC 段）
-            if let Some(tm) = &cov.task_map_file {
-                if let (Some(tasks), Some(srs)) = (
-                    doc(&mut cache, &ctx.docs, tm),
-                    doc(&mut cache, &ctx.docs, "01-srs.md"),
-                ) {
-                    let sec = extract_section(&tasks, "任务与需求对照", None);
-                    let first_cols: Vec<String> = table_rows(&sec)
-                        .into_iter()
-                        .filter_map(|r| r.into_iter().next())
-                        .collect();
-                    for id in requirement_ids(&srs) {
-                        if !first_cols.iter().any(|c| c == &id) {
-                            problems.push(Problem::new(
-                                "TASK_MAP_MISSING",
-                                json!({"id": id}),
-                                tm.clone(),
-                            ));
-                        }
+        // G3-9 任务对照（即使矩阵缺失也应检查，独立于 TC 段）
+        if let Some(tm) = &cov.task_map_file {
+            if let (Some(tasks), Some(srs)) = (
+                doc(&mut cache, &ctx.docs, tm),
+                doc(&mut cache, &ctx.docs, "01-srs.md"),
+            ) {
+                let sec = extract_section(&tasks, "任务与需求对照", None);
+                let first_cols: Vec<String> = table_rows(&sec)
+                    .into_iter()
+                    .filter_map(|r| r.into_iter().next())
+                    .collect();
+                for id in requirement_ids(&srs) {
+                    if !first_cols.iter().any(|c| c == &id) {
+                        problems.push(Problem::new(
+                            "TASK_MAP_MISSING",
+                            json!({"id": id}),
+                            tm.clone(),
+                        ));
                     }
                 }
             }
-
+        }
+        // `matrix_file` 为空表示该门禁只做任务对照（如 tasks 阶段门禁），不检查覆盖矩阵
+        let matrix_doc = if cov.matrix_file.is_empty() {
+            None
+        } else {
+            doc(&mut cache, &ctx.docs, &cov.matrix_file)
+        };
+        if let Some(tc) = matrix_doc {
             let sec = extract_section(&tc, "覆盖矩阵", None);
             if sec.trim().is_empty() {
                 problems.push(Problem::new(
@@ -534,7 +539,7 @@ pub fn gate3_spec() -> GateSpec {
 }
 
 /// 按名称取内置门禁规格（流水线定义中的 gate preset）。
-/// 可选值：`gate1` / `gate2` / `gate3` / `gate_final` / `constitution` / `tasks_check`；其余返回 None。
+/// 可选值：`gate1` / `gate2` / `gate3` / `gate_final` / `constitution` / `tasks` / `tasks_check`；其余返回 None。
 ///
 /// @author chiangyang
 pub fn spec_for_preset(preset: &str) -> Option<GateSpec> {
@@ -543,10 +548,25 @@ pub fn spec_for_preset(preset: &str) -> Option<GateSpec> {
         "gate2" => Some(gate2_spec()),
         "gate3" => Some(gate3_spec()),
         "gate_final" => Some(final_spec()),
-        // 以下两个 preset 规则简单，直接内联构造
+        // 以下几个 preset 规则简单，直接内联构造
         "constitution" => Some(GateSpec {
             id: "constitution".into(),
             required_files: vec!["00-constitution.md".into()],
+            ..Default::default()
+        }),
+        // tasks 阶段后置门禁：required_files 03、任务与需求对照（G3-9）、03 自检勾选
+        "tasks" => Some(GateSpec {
+            id: "tasks".into(),
+            required_files: vec!["03-tasks.md".into()],
+            coverage: Some(CoverageSpec {
+                matrix_file: String::new(),
+                check_missing_rows: false,
+                check_ac: false,
+                check_interfaces: None,
+                check_assertion_column: false,
+                task_map_file: Some("03-tasks.md".into()),
+            }),
+            self_check_files: vec!["03-tasks.md".into()],
             ..Default::default()
         }),
         "tasks_check" => Some(GateSpec {

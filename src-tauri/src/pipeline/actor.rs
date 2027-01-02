@@ -358,33 +358,78 @@ async fn start_stage(
     }
     match stage.kind.as_str() {
         "gate" => run_gate_stage(ctx, state, stage, attempt).await,
-        "command" => run_command_stage(ctx, stage, attempt).await,
-        "agent" | "review" => run_agent_stage(ctx, stage, attempt, feedback).await,
+        "command" => run_command_stage(ctx, state, stage, attempt).await,
+        "agent" | "review" => run_agent_stage(ctx, state, stage, attempt, feedback).await,
         "checkpoint" => {}
         other => send_outcome(&ctx, StageOutcome::Failed(format!("未知阶段类型：{other}"))),
     }
 }
 
-/// 门禁阶段：按 preset 取规格（`gates.required_files` 可覆盖必需文件），评估后写入 store、推送事件，
-/// 并按结果回传 `Passed` 或 `Failed`（附问题列表）。
+/// 门禁阶段规格：`gate` 字段给 preset 名（缺省 `gate1`），`[stages.gates].required_files` 可覆盖必需文件。
 ///
 /// @author chiangyang
-async fn run_gate_stage(ctx: ActorContext, state: RunState, stage: Stage, attempt: u32) {
+fn gate_stage_spec(stage: &Stage) -> (String, GateSpec) {
     let gate_name = stage.gate.clone().unwrap_or_else(|| "gate1".into());
     // 未知 preset 退化为默认空规格（除后续的必需文件覆盖外无任何规则）
     let mut spec = spec_for_preset(&gate_name).unwrap_or_else(|| GateSpec {
         id: gate_name.clone(),
         ..Default::default()
     });
-    if let Some(g) = &stage.gates {
-        if let Some(files) = &g.required_files {
-            // TOML 中带 docs/ 前缀书写，而门禁评估以 docs 目录为基准，故去掉前缀
-            spec.required_files = files
-                .iter()
-                .map(|f| f.trim_start_matches("docs/").to_string())
-                .collect();
-        }
+    apply_required_files_override(&mut spec, stage);
+    (gate_name, spec)
+}
+
+/// 后置门禁规格（`[stages.gates]`）：agent / command 阶段通过后评估，无该配置时返回 `None`。
+/// `preset` 取预置门禁；缺省时以阶段 id 作为门禁名（仅声明 `required_files` 的轻量门禁）。
+/// `required_files` 会覆盖预设的必需文件列表。
+///
+/// @author chiangyang
+fn post_gate_spec(stage: &Stage) -> Option<(String, GateSpec)> {
+    let cfg = stage.gates.as_ref()?;
+    let (gate_name, mut spec) = match cfg.preset.as_deref() {
+        Some(p) => (
+            p.to_string(),
+            spec_for_preset(p).unwrap_or_else(|| GateSpec {
+                id: p.to_string(),
+                ..Default::default()
+            }),
+        ),
+        None => (
+            stage.id.clone(),
+            GateSpec {
+                id: stage.id.clone(),
+                ..Default::default()
+            },
+        ),
+    };
+    apply_required_files_override(&mut spec, stage);
+    Some((gate_name, spec))
+}
+
+/// 用 `[stages.gates].required_files` 覆盖规格的必需文件：TOML 中带 `docs/` 前缀书写，
+/// 而门禁评估以 docs 目录为基准，故去掉前缀。
+///
+/// @author chiangyang
+fn apply_required_files_override(spec: &mut GateSpec, stage: &Stage) {
+    if let Some(files) = stage.gates.as_ref().and_then(|g| g.required_files.as_ref()) {
+        spec.required_files = files
+            .iter()
+            .map(|f| f.trim_start_matches("docs/").to_string())
+            .collect();
     }
+}
+
+/// 评估一道门禁并落库 `gate_results`、推送 `gate://result`；返回 `Passed` 或 `Failed`（附问题列表）。
+///
+/// @author chiangyang
+fn evaluate_gate(
+    ctx: &ActorContext,
+    state: &RunState,
+    stage: &Stage,
+    attempt: u32,
+    gate_name: &str,
+    spec: &GateSpec,
+) -> StageOutcome {
     let gctx = GateContext {
         root: ctx.project_root.clone(),
         docs: ctx.project_root.join("docs"),
@@ -392,7 +437,7 @@ async fn run_gate_stage(ctx: ActorContext, state: RunState, stage: Stage, attemp
         require_assumptions: state.require_assumptions,
     };
     let started = Instant::now();
-    let report = crate::gate::evaluate(&spec, &gctx);
+    let report = crate::gate::evaluate(spec, &gctx);
     let duration_ms = started.elapsed().as_millis() as i64;
     let problems_json = serde_json::to_string(&report.problems).unwrap_or_else(|_| "[]".into());
     if let Ok(store) = ctx.handle.store.lock() {
@@ -400,7 +445,7 @@ async fn run_gate_stage(ctx: ActorContext, state: RunState, stage: Stage, attemp
             &ctx.run_id,
             &stage.id,
             attempt as i64,
-            &gate_name,
+            gate_name,
             report.passed,
             &problems_json,
             None,
@@ -418,20 +463,51 @@ async fn run_gate_stage(ctx: ActorContext, state: RunState, stage: Stage, attemp
         }),
     );
     if report.passed {
-        send_outcome(&ctx, StageOutcome::Passed);
+        StageOutcome::Passed
     } else {
         let mut msg = String::from("门禁未通过：");
         for p in &report.problems {
             msg.push_str(&format!("\n- {} {}", p.code, p.params));
         }
-        send_outcome(&ctx, StageOutcome::Failed(msg));
+        StageOutcome::Failed(msg)
     }
 }
 
-/// 命令阶段：渲染命令模板并在项目根执行，写入命令运行记录、推送输出 / 结束事件；退出码 0 为通过。
+/// 阶段通过后的后置门禁：仅当原结果为 `Passed` 且阶段声明了 `[stages.gates]` 时评估；
+/// 未通过则改为 `Failed`（反馈 = 问题码与参数列表），交由引擎按 `on_fail` 回传。
 ///
 /// @author chiangyang
-async fn run_command_stage(ctx: ActorContext, stage: Stage, attempt: u32) {
+fn apply_post_gate(
+    ctx: &ActorContext,
+    state: &RunState,
+    stage: &Stage,
+    attempt: u32,
+    outcome: StageOutcome,
+) -> StageOutcome {
+    if !matches!(outcome, StageOutcome::Passed) {
+        return outcome;
+    }
+    let Some((gate_name, spec)) = post_gate_spec(stage) else {
+        return outcome;
+    };
+    evaluate_gate(ctx, state, stage, attempt, &gate_name, &spec)
+}
+
+/// 门禁阶段：按 preset 取规格（`gates.required_files` 可覆盖必需文件），评估后写入 store、推送事件，
+/// 并按结果回传 `Passed` 或 `Failed`（附问题列表）。
+///
+/// @author chiangyang
+async fn run_gate_stage(ctx: ActorContext, state: RunState, stage: Stage, attempt: u32) {
+    let (gate_name, spec) = gate_stage_spec(&stage);
+    let outcome = evaluate_gate(&ctx, &state, &stage, attempt, &gate_name, &spec);
+    send_outcome(&ctx, outcome);
+}
+
+/// 命令阶段：渲染命令模板并在项目根执行，写入命令运行记录、推送输出 / 结束事件；退出码 0 为通过
+/// （若阶段声明了 `[stages.gates]` 后置门禁，再评估门禁）。
+///
+/// @author chiangyang
+async fn run_command_stage(ctx: ActorContext, state: RunState, stage: Stage, attempt: u32) {
     let cmd_tpl = stage.command.clone().unwrap_or_default();
     let pcmds = project_commands(&ctx);
     let date = today();
@@ -505,7 +581,8 @@ async fn run_command_stage(ctx: ActorContext, stage: Stage, attempt: u32) {
                 json!({"runId": ctx.run_id, "stageId": stage.id, "commandId": cmd_id, "exitCode": exit_code, "durationMs": duration}),
             );
             if exit_code == 0 {
-                send_outcome(&ctx, StageOutcome::Passed);
+                let outcome = apply_post_gate(&ctx, &state, &stage, attempt, StageOutcome::Passed);
+                send_outcome(&ctx, outcome);
             } else {
                 send_outcome(
                     &ctx,
@@ -530,8 +607,6 @@ async fn run_command_stage(ctx: ActorContext, stage: Stage, attempt: u32) {
             send_outcome(&ctx, StageOutcome::Failed(format!("命令执行失败：{e}")));
         }
     }
-    // attempt 暂未写入命令运行记录
-    let _ = attempt;
 }
 
 /// 读取 agent 输出并驱动一次回合；返回 (累积文本, fatal_error, completed, session_id, cancelled)。
@@ -807,7 +882,13 @@ fn build_prompt(
 /// 把状态块映射为 `StageOutcome`（无状态块时按完成事件与产物存在性兜底）。
 ///
 /// @author chiangyang
-async fn run_agent_stage(ctx: ActorContext, stage: Stage, attempt: u32, feedback: Option<String>) {
+async fn run_agent_stage(
+    ctx: ActorContext,
+    state: RunState,
+    stage: Stage,
+    attempt: u32,
+    feedback: Option<String>,
+) {
     let prompt = match build_prompt(&ctx, &stage, attempt, feedback.as_deref()) {
         Ok(p) => p,
         Err(e) => {
@@ -937,6 +1018,7 @@ async fn run_agent_stage(ctx: ActorContext, stage: Stage, attempt: u32, feedback
         outcome
     };
 
+    let outcome = apply_post_gate(&ctx, &state, &stage, attempt, outcome);
     send_outcome(&ctx, outcome);
 }
 
@@ -1020,6 +1102,14 @@ async fn run_task_check(
                     }
                     _ => StageOutcome::Passed,
                 };
+                // 阶段在此收尾（Passed）时同样要过后置门禁
+                let outcome = apply_post_gate(
+                    &ctx,
+                    &state,
+                    &stage,
+                    current_attempt(&state, &stage_id),
+                    outcome,
+                );
                 send_outcome(&ctx, outcome);
             }
             Err(e) => send_outcome(&ctx, StageOutcome::Failed(e)),
@@ -1294,5 +1384,49 @@ mod tests {
         assert!(md3.contains("x"));
         let (m_missing, m_flag) = resolve_summary_source(root, "doc:docs/none.md#功能需求");
         assert!(m_missing.is_empty() && m_flag);
+    }
+
+    #[test]
+    fn post_gate_spec_maps_builtin_agent_stage_gates() {
+        let def = builtin_specpilot().unwrap();
+        // requirements 阶段挂了 gate1 preset
+        let requirements = def.stages.iter().find(|s| s.id == "requirements").unwrap();
+        let (name, spec) = post_gate_spec(requirements).expect("requirements 声明了后置门禁");
+        assert_eq!(name, "gate1");
+        assert_eq!(spec.id, "gate1");
+        assert!(spec.required_files.contains(&"01-srs.md".to_string()));
+        // 只声明 required_files 的阶段：门禁名取阶段 id，docs/ 前缀被去掉
+        let retro = def.stages.iter().find(|s| s.id == "retro").unwrap();
+        let (name, spec) = post_gate_spec(retro).expect("retro 声明了后置门禁");
+        assert_eq!(name, "retro");
+        assert_eq!(spec.required_files, vec!["lessons.md".to_string()]);
+        // tasks 阶段挂 tasks preset：必需文件 03 + 任务与需求对照（G3-9）+ 自检勾选
+        let tasks = def.stages.iter().find(|s| s.id == "tasks").unwrap();
+        let (name, spec) = post_gate_spec(tasks).expect("tasks 声明了后置门禁");
+        assert_eq!(name, "tasks");
+        assert_eq!(spec.required_files, vec!["03-tasks.md".to_string()]);
+        assert_eq!(
+            spec.coverage
+                .as_ref()
+                .and_then(|c| c.task_map_file.as_deref()),
+            Some("03-tasks.md")
+        );
+        assert_eq!(spec.self_check_files, vec!["03-tasks.md".to_string()]);
+        // 未声明 [stages.gates] 的阶段没有后置门禁
+        let cp1 = def.stages.iter().find(|s| s.id == "cp1").unwrap();
+        assert!(post_gate_spec(cp1).is_none());
+    }
+
+    #[test]
+    fn gate_stage_spec_uses_gate_field_and_preset() {
+        let def = builtin_specpilot().unwrap();
+        let final_stage = def.stages.iter().find(|s| s.id == "final").unwrap();
+        let (name, spec) = gate_stage_spec(final_stage);
+        assert_eq!(name, "gate_final");
+        assert_eq!(spec.id, "gate_final");
+        let tasks_check = def.stages.iter().find(|s| s.id == "tasks_check").unwrap();
+        let (name, spec) = gate_stage_spec(tasks_check);
+        assert_eq!(name, "tasks_check");
+        assert!(spec.unchecked_tasks_file.is_some());
     }
 }

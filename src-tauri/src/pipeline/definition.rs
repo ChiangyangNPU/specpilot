@@ -150,12 +150,14 @@ impl OnFailSpec {
     }
 }
 
-/// 门禁阶段的附加配置（TOML `[stages.gates]`）。
+/// 阶段门禁配置（TOML `[stages.gates]`）：`kind = "gate"` 阶段用它覆盖 `required_files`；agent / command
+/// 阶段通过后按它评估后置门禁。
 ///
 /// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct GateConfig {
-    /// 声明的门禁 preset 名；actor 评估门禁时以阶段字段 `gate` 为准，本字段目前未被读取。
+    /// 声明的门禁 preset 名（agent / command 阶段的后置门禁；`kind = "gate"` 阶段以 `gate` 字段为准）。
+    /// 可选值见 `gate::evaluate::spec_for_preset`。
     #[serde(default)]
     pub preset: Option<String>,
     /// 覆盖门禁的必需文件列表（带 `docs/` 前缀书写，actor 评估时去掉前缀）。
@@ -283,8 +285,8 @@ pub struct Stage {
     pub accept_blocked: bool,
 
     // gate stage
-    /// 门禁 preset 名（`gate1` / `gate2` / `gate3` / `gate_final` / `constitution` / `tasks_check`）。
-    /// 缺省 `gate1`。
+    /// 门禁 preset 名（如 `gate1` / `gate2` / `gate3` / `gate_final` / `constitution` / `tasks` / `tasks_check`，
+    /// 见 `gate::evaluate::spec_for_preset`）。缺省 `gate1`。
     #[serde(default)]
     pub gate: Option<String>,
 

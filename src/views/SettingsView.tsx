@@ -306,6 +306,8 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
   const [updateInfo, setUpdateInfo] = useState<string>("");
   const [localDir, setLocalDir] = useState("");
   const [skillError, setSkillError] = useState<string>("");
+  /** Agent 区块的错误提示（权限切换失败等），与 Skill 区块的 `skillError` 分开显示。 */
+  const [agentError, setAgentError] = useState<string>("");
 
   /**
    * 拉取 Skill 状态；失败时写入 `skillError` 显示。
@@ -455,7 +457,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
   };
 
   /**
-   * 切换 Agent 权限级别；切到 `full_auto` 需二次确认，其余设置原样回传，失败时复用 `skillError` 显示。
+   * 切换 Agent 权限级别；切到 `full_auto` 需二次确认，其余设置原样回传，失败时写入 `agentError` 显示。
    *
    * @param agentId Agent id
    * @param permission 目标权限级别
@@ -474,9 +476,10 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
           path: agent?.settings?.path ?? null,
         },
       });
+      setAgentError("");
       await refreshAgents();
     } catch (e) {
-      setSkillError(String((e as { message?: string })?.message ?? e));
+      setAgentError(String((e as { message?: string })?.message ?? e));
     }
   };
 
@@ -634,6 +637,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
                       </li>
                     ))}
                   </ul>
+                  {agentError && <div className="error-card">{agentError}</div>}
                   <div className="settings-actions">
                     <button className="btn ghost small" onClick={() => void refreshAgents()}>
                       {t("action.refresh")}

@@ -356,7 +356,7 @@ pub fn workbench_branches(root: &Path) -> AppResult<Vec<String>> {
         .collect())
 }
 
-/// 创建 worktree 与分支 `workbench/<run_id>`，返回 worktree 路径。
+/// 创建 worktree 与分支 `workbench/<run_id>`，检出到 `worktree_path`。
 ///
 /// @author chiangyang
 pub fn worktree_add(root: &Path, run_id: &str, worktree_path: &Path) -> AppResult<()> {
