@@ -88,7 +88,7 @@ pub struct SendMessageResult {
 /// 任何一步读取或解析失败都退回默认值，不向上报错。
 ///
 /// @author chiangyang
-fn load_agent_settings(state: &State<'_, AppState>, agent_id: &str) -> AgentSettingsDto {
+fn load_agent_settings(state: &AppState, agent_id: &str) -> AgentSettingsDto {
     if let Ok(store) = state.store.lock() {
         if let Ok(Some(raw)) = store.get_setting("agent_settings") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -105,12 +105,11 @@ fn load_agent_settings(state: &State<'_, AppState>, agent_id: &str) -> AgentSett
 
 /// 会话行 → DTO，`count` 为该会话的消息条数。
 ///
+/// 注意：内部会调用 `load_agent_settings` 再次加 store 锁，调用方不得在持有 store 锁时调用本函数
+/// （`std::sync::Mutex` 不可重入，重入会死锁）。
+///
 /// @author chiangyang
-fn session_dto(
-    row: crate::store::ChatSessionRow,
-    count: i64,
-    st: &State<'_, AppState>,
-) -> ChatSessionDto {
+fn session_dto(row: crate::store::ChatSessionRow, count: i64, st: &AppState) -> ChatSessionDto {
     let s = load_agent_settings(st, &row.agent_id);
     ChatSessionDto {
         id: row.id,
@@ -125,6 +124,23 @@ fn session_dto(
     }
 }
 
+/// `list_sessions` 的实现：先在独立作用域取出行并释放 store 锁，再逐项查 agent 设置组装 DTO。
+///
+/// @author chiangyang
+fn list_sessions_impl(state: &AppState, project_id: i64) -> AppResult<Vec<ChatSessionDto>> {
+    let rows = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "store lock"))?;
+        store.list_sessions(project_id)?
+    };
+    Ok(rows
+        .into_iter()
+        .map(|(row, count)| session_dto(row, count, state))
+        .collect())
+}
+
 /// 列出项目下全部会话（含消息条数），按创建时间倒序（最新在前）。
 ///
 /// @author chiangyang
@@ -133,28 +149,37 @@ pub fn list_sessions(
     project_id: i64,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<ChatSessionDto>> {
-    let store = state
-        .store
-        .lock()
-        .map_err(|_| AppError::new(ErrorCode::InternalError, "store lock"))?;
-    let rows = store.list_sessions(project_id)?;
-    Ok(rows
-        .into_iter()
-        .map(|(row, count)| {
-            let s = load_agent_settings(&state, &row.agent_id);
-            ChatSessionDto {
-                id: row.id,
-                project_id: row.project_id,
-                agent_id: row.agent_id,
-                cli_session_id: row.cli_session_id,
-                title: row.title,
-                model: s.model,
-                permission: s.permission,
-                created_at: row.created_at,
-                message_count: count,
-            }
-        })
-        .collect())
+    list_sessions_impl(&state, project_id)
+}
+
+/// `create_session` 的实现：校验后在同一把 store 锁内完成项目存在性检查与会话插入，释放锁后组装 DTO。
+///
+/// @author chiangyang
+fn create_session_impl(
+    state: &AppState,
+    project_id: i64,
+    agent_id: &str,
+) -> AppResult<ChatSessionDto> {
+    if !matches!(agent_id, "claude" | "codex" | "deepseek") {
+        return Err(AppError::new(
+            ErrorCode::AgentNotFound,
+            format!("unknown agent: {agent_id}"),
+        ));
+    }
+    let row = {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "store lock"))?;
+        let _ = store.get_project(project_id)?.ok_or_else(|| {
+            AppError::new(
+                ErrorCode::ProjectNotFound,
+                format!("project not found: {project_id}"),
+            )
+        })?;
+        store.create_session(project_id, agent_id, "新会话")?
+    };
+    Ok(session_dto(row, 0, state))
 }
 
 /// 在项目下新建一个空会话（标题固定为「新会话」），返回 DTO。
@@ -167,24 +192,7 @@ pub fn create_session(
     agent_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<ChatSessionDto> {
-    if !matches!(agent_id.as_str(), "claude" | "codex" | "deepseek") {
-        return Err(AppError::new(
-            ErrorCode::AgentNotFound,
-            format!("unknown agent: {agent_id}"),
-        ));
-    }
-    let store = state
-        .store
-        .lock()
-        .map_err(|_| AppError::new(ErrorCode::InternalError, "store lock"))?;
-    let _ = store.get_project(project_id)?.ok_or_else(|| {
-        AppError::new(
-            ErrorCode::ProjectNotFound,
-            format!("project not found: {project_id}"),
-        )
-    })?;
-    let row = store.create_session(project_id, &agent_id, "新会话")?;
-    Ok(session_dto(row, 0, &state))
+    create_session_impl(&state, project_id, &agent_id)
 }
 
 /// 按 id 升序（即发送顺序）列出会话内全部消息；会话不存在返回 `SESSION_NOT_FOUND`。
@@ -494,4 +502,38 @@ pub async fn send_message(
     Ok(SendMessageResult {
         message_id: assistant_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 回归：`list_sessions` / `create_session` 曾在持有 store 锁时调用 `load_agent_settings`
+    /// 再次加锁（不可重入的 `std::sync::Mutex` 会死锁），导致打开项目或点「新会话」后界面卡死。
+    #[test]
+    fn list_and_create_session_do_not_deadlock_on_store_lock() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let dir = tempfile::tempdir().unwrap();
+            let state = AppState::open(dir.path()).unwrap();
+            let project = {
+                let store = state.store.lock().unwrap();
+                store
+                    .upsert_project(dir.path().to_str().unwrap(), "demo")
+                    .unwrap()
+            };
+            let created = create_session_impl(&state, project.id, "claude").unwrap();
+            let listed = list_sessions_impl(&state, project.id).unwrap();
+            let _ = tx.send((
+                created.id,
+                listed.into_iter().map(|s| s.id).collect::<Vec<_>>(),
+            ));
+        });
+        let (created_id, listed_ids) = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("list_sessions / create_session 死锁：store 锁不可重入");
+        assert_eq!(listed_ids, vec![created_id]);
+    }
 }

@@ -44,21 +44,32 @@ pub struct PipelineSummary {
 /// 自定义流水线定义目录：数据目录下 `pipelines/`。
 ///
 /// @author chiangyang
-fn pipelines_dir(state: &State<'_, AppState>) -> PathBuf {
+fn pipelines_dir(state: &AppState) -> PathBuf {
     state.data_dir.join("pipelines")
+}
+
+/// 从已持有的 store 句柄读取被禁用的流水线 id（不自行加锁；调用方须已持有 store 锁）。
+/// 读取或解析失败按「无禁用」处理。
+///
+/// @author chiangyang
+fn disabled_ids_in(store: &crate::store::Store) -> Vec<String> {
+    store
+        .get_setting("pipeline_disabled")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
 }
 
 /// 被禁用的自定义流水线 id 列表（settings 表 `pipeline_disabled` 键，JSON 数组）；
 /// 读取或解析失败按「无禁用」处理。
 ///
 /// @author chiangyang
-fn disabled_ids(state: &State<'_, AppState>) -> Vec<String> {
+fn disabled_ids(state: &AppState) -> Vec<String> {
     state
         .store
         .lock()
-        .ok()
-        .and_then(|s| s.get_setting("pipeline_disabled").ok().flatten())
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .map(|s| disabled_ids_in(&s))
         .unwrap_or_default()
 }
 
@@ -207,6 +218,40 @@ pub fn save_pipeline(toml_text: String, state: State<'_, AppState>) -> AppResult
     Ok(summary_of(&toml_text, &def.meta.id, false, enabled))
 }
 
+/// 启用 / 禁用自定义流水线（实现）：在已持有的 store 锁内直接读取并写回 `pipeline_disabled`。
+///
+/// @author chiangyang
+fn set_pipeline_enabled_impl(state: &AppState, id: &str, enabled: bool) -> AppResult<()> {
+    if id == "specpilot" {
+        return Err(AppError::new(
+            ErrorCode::PipelineReadOnly,
+            "内置定义不可禁用",
+        ));
+    }
+    if !pipelines_dir(state).join(format!("{id}.toml")).is_file() {
+        return Err(AppError::new(
+            ErrorCode::PipelineNotFound,
+            format!("pipeline not found: {id}"),
+        ));
+    }
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| AppError::new(ErrorCode::InternalError, "store lock"))?;
+    // 直接经已持有的 store 句柄读取，避免 disabled_ids() 再次加锁导致 std::sync::Mutex 死锁
+    let mut disabled = disabled_ids_in(&store);
+    if enabled {
+        disabled.retain(|x| x != id);
+    } else if !disabled.contains(&id.to_string()) {
+        disabled.push(id.to_string());
+    }
+    store.set_setting(
+        "pipeline_disabled",
+        &serde_json::to_string(&disabled).unwrap_or_else(|_| "[]".into()),
+    )?;
+    Ok(())
+}
+
 /// 启用 / 禁用自定义流水线：维护 settings 表 `pipeline_disabled`（禁用 id 的 JSON 数组），不改 TOML。
 /// 内置定义返回 `PIPELINE_READONLY`；定义文件不存在返回 `PIPELINE_NOT_FOUND`。
 ///
@@ -217,33 +262,7 @@ pub fn set_pipeline_enabled(
     enabled: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    if id == "specpilot" {
-        return Err(AppError::new(
-            ErrorCode::PipelineReadOnly,
-            "内置定义不可禁用",
-        ));
-    }
-    if !pipelines_dir(&state).join(format!("{id}.toml")).is_file() {
-        return Err(AppError::new(
-            ErrorCode::PipelineNotFound,
-            format!("pipeline not found: {id}"),
-        ));
-    }
-    let store = state
-        .store
-        .lock()
-        .map_err(|_| AppError::new(ErrorCode::InternalError, "store lock"))?;
-    let mut disabled = disabled_ids(&state);
-    if enabled {
-        disabled.retain(|x| x != &id);
-    } else if !disabled.contains(&id) {
-        disabled.push(id);
-    }
-    store.set_setting(
-        "pipeline_disabled",
-        &serde_json::to_string(&disabled).unwrap_or_else(|_| "[]".into()),
-    )?;
-    Ok(())
+    set_pipeline_enabled_impl(&state, &id, enabled)
 }
 
 /// 文本级替换 TOML `meta` 表中的字符串字段为 `field = "value"`，其余行（含注释、排版）原样保留，
@@ -514,5 +533,29 @@ mod tests {
         let v = parse_pipeline("[meta]\nid = \n".into());
         assert!(v["model"].is_null());
         assert!(!v["errors"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_pipeline_enabled_does_not_deadlock_on_store_lock() {
+        // 回归：曾在持有 store 锁时调用 disabled_ids() 再次加锁导致死锁
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let dir = tempfile::tempdir().unwrap();
+            let state = AppState::open(dir.path()).unwrap();
+            let pdir = dir.path().join("pipelines");
+            std::fs::create_dir_all(&pdir).unwrap();
+            std::fs::write(pdir.join("demo.toml"), "").unwrap();
+            set_pipeline_enabled_impl(&state, "demo", false).unwrap();
+            let disabled: Vec<String> = {
+                let store = state.store.lock().unwrap();
+                serde_json::from_str(&store.get_setting("pipeline_disabled").unwrap().unwrap())
+                    .unwrap()
+            };
+            let _ = tx.send(disabled);
+        });
+        let disabled = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("set_pipeline_enabled 死锁：store 锁不可重入");
+        assert_eq!(disabled, vec!["demo".to_string()]);
     }
 }
