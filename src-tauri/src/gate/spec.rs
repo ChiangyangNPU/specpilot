@@ -62,7 +62,8 @@ pub struct GateReport {
 /// 必需章节规则（G1-2）：`file` 中每个关键词都须出现在某个 `##` 及以上的标题行里。
 ///
 /// @author chiangyang
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct HeadingRule {
     /// 相对 `docs` 目录的文件名。
     pub file: String,
@@ -73,7 +74,8 @@ pub struct HeadingRule {
 /// 表格列非空规则（G1-3 / G1-4）：首列匹配 `id_pattern` 的行须至少 `min_cols` 列且末列非空。
 ///
 /// @author chiangyang
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ColumnRule {
     /// 相对 `docs` 目录的文件名。
     pub file: String,
@@ -88,7 +90,8 @@ pub struct ColumnRule {
 /// 必需子节非空规则（G1-5）：`file` 中 `level` 级、含 `keyword` 的子节须有数据行。
 ///
 /// @author chiangyang
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SectionRule {
     /// 相对 `docs` 目录的文件名。
     pub file: String,
@@ -101,7 +104,8 @@ pub struct SectionRule {
 /// 章节存在 + 可选「SRS 每个需求编号出现在该节表格首列」（G2-2 / G2-3）。
 ///
 /// @author chiangyang
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct MentionRule {
     /// 相对 `docs` 目录的文件名。
     pub file: String,
@@ -114,7 +118,8 @@ pub struct MentionRule {
 /// 覆盖矩阵规则（G3-*）：各检查项由开关独立启用。
 ///
 /// @author chiangyang
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct CoverageSpec {
     /// 用例清单与覆盖矩阵所在文档。
     pub matrix_file: String,
@@ -133,7 +138,8 @@ pub struct CoverageSpec {
 /// 接口覆盖检查参数（G3-7）：设计文档接口表中的每个接口名都须在用例清单中出现。
 ///
 /// @author chiangyang
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct InterfaceRule {
     /// 接口定义所在的设计文档。
     pub design_file: String,
@@ -144,7 +150,8 @@ pub struct InterfaceRule {
 /// 06 测试报告规则（GF-*）。
 ///
 /// @author chiangyang
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ReportSpec {
     /// 测试报告文档，相对 `docs` 目录。
     pub file: String,

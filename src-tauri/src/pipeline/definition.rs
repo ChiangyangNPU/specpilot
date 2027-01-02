@@ -1,10 +1,15 @@
 //! 流水线定义（TOML → PipelineDefinition）。
-//! 简化约定（记录在 05-dev-doc 差异表）：门的声明式规格以 `preset`（gate1/gate2/gate3/gate_final/constitution/tasks_check）
-//! 为主；自定义阶段与修复回边、检查点、逐任务验证按设计建模。
+//! 门禁配置 `[stages.gates]` 支持 `preset`（gate1/gate2/gate3/gate_final/constitution/tasks/tasks_check/test_report）
+//! 与声明式规则字段（required_headings / non_empty_columns / coverage / report 等，见 `gate::spec::GateSpec`）；
+//! 自定义阶段与修复回边、检查点、逐任务验证按设计建模。
 //!
 //! @author chiangyang
 
 use serde::{Deserialize, Serialize};
+
+use crate::gate::spec::{
+    ColumnRule, CoverageSpec, HeadingRule, MentionRule, ReportSpec, SectionRule,
+};
 
 /// 定义解析 / 校验产生的单条错误（序列化为 camelCase 供前端展示）。
 ///
@@ -150,8 +155,9 @@ impl OnFailSpec {
     }
 }
 
-/// 阶段门禁配置（TOML `[stages.gates]`）：`kind = "gate"` 阶段用它覆盖 `required_files`；agent / command
-/// 阶段通过后按它评估后置门禁。
+/// 阶段门禁配置（TOML `[stages.gates]`）：`kind = "gate"` 阶段用它覆盖 `gate` preset 的规则；
+/// agent / command 阶段通过后按它评估后置门禁。预设 `preset` 之上可叠加声明式规则字段
+/// （与 `gate::spec::GateSpec` 对应，路径统一带 `docs/` 前缀书写，actor 评估时去掉前缀）。
 ///
 /// @author chiangyang
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -163,6 +169,30 @@ pub struct GateConfig {
     /// 覆盖门禁的必需文件列表（带 `docs/` 前缀书写，actor 评估时去掉前缀）。
     #[serde(default)]
     pub required_files: Option<Vec<String>>,
+    /// 必需章节规则组（G1-2 等）。
+    #[serde(default)]
+    pub required_headings: Option<Vec<HeadingRule>>,
+    /// 表格列非空规则组（G1-3 / G1-4）。
+    #[serde(default)]
+    pub non_empty_columns: Option<Vec<ColumnRule>>,
+    /// 必需子节非空规则组（G1-5）。
+    #[serde(default)]
+    pub non_empty_sections: Option<Vec<SectionRule>>,
+    /// 章节存在 + 需求落点规则组（G2-2 / G2-3）。
+    #[serde(default)]
+    pub mentions: Option<Vec<MentionRule>>,
+    /// 覆盖矩阵规则（G3-4～G3-9）。
+    #[serde(default)]
+    pub coverage: Option<CoverageSpec>,
+    /// 测试报告规则（GF-4～GF-9）。
+    #[serde(default)]
+    pub report: Option<ReportSpec>,
+    /// 检查未勾选任务（`☐`）的文档。
+    #[serde(default)]
+    pub unchecked_tasks_file: Option<String>,
+    /// 检查未勾选自检项（`- [ ]`）的文档列表。
+    #[serde(default)]
+    pub self_check_files: Option<Vec<String>>,
 }
 
 /// 逐任务机械验证配置（仅 agent 阶段允许）：Agent 报 `TASK_DONE` 后运行项目命令验证该任务。
@@ -266,7 +296,8 @@ pub struct Stage {
     /// 命令模板；渲染后为空则按 `COMMAND_NOT_CONFIGURED` 跳过。
     #[serde(default)]
     pub command: Option<String>,
-    /// 声明的工作目录；actor 目前固定在项目根执行命令，本字段未被读取。
+    /// 命令执行目录：`project`（原始项目根）或 `worktree`（运行根，worktree 运行的 worktree 目录）；
+    /// 缺省为运行根（worktree 运行即 worktree，否则项目根）。
     #[serde(default)]
     pub cwd: Option<String>,
 
@@ -285,7 +316,7 @@ pub struct Stage {
     pub accept_blocked: bool,
 
     // gate stage
-    /// 门禁 preset 名（如 `gate1` / `gate2` / `gate3` / `gate_final` / `constitution` / `tasks` / `tasks_check`，
+    /// 门禁 preset 名（如 `gate1` / `gate2` / `gate3` / `gate_final` / `constitution` / `tasks` / `tasks_check` / `test_report`，
     /// 见 `gate::evaluate::spec_for_preset`）。缺省 `gate1`。
     #[serde(default)]
     pub gate: Option<String>,

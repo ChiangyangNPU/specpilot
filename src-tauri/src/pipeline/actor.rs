@@ -42,6 +42,8 @@ pub struct ActorContext {
     pub run_id: String,
     pub project_id: i64,
     pub project_root: PathBuf,
+    /// 原始项目根：worktree 运行时 `project_root` 指向 worktree，`Stage.cwd = "project"` 仍用此路径。
+    pub main_root: PathBuf,
     pub project_name: String,
     /// skill 目录：`{{skill:<rel>}}` 的根。
     pub skill_dir: PathBuf,
@@ -365,23 +367,22 @@ async fn start_stage(
     }
 }
 
-/// 门禁阶段规格：`gate` 字段给 preset 名（缺省 `gate1`），`[stages.gates].required_files` 可覆盖必需文件。
+/// 门禁阶段规格：`gate` 字段给 preset 名（缺省 `gate1`），`[stages.gates]` 的声明式字段可覆盖/补充规则。
 ///
 /// @author chiangyang
 fn gate_stage_spec(stage: &Stage) -> (String, GateSpec) {
     let gate_name = stage.gate.clone().unwrap_or_else(|| "gate1".into());
-    // 未知 preset 退化为默认空规格（除后续的必需文件覆盖外无任何规则）
+    // 未知 preset 退化为默认空规格（除后续声明式字段覆盖外无任何规则）
     let mut spec = spec_for_preset(&gate_name).unwrap_or_else(|| GateSpec {
         id: gate_name.clone(),
         ..Default::default()
     });
-    apply_required_files_override(&mut spec, stage);
+    apply_gate_config(&mut spec, stage);
     (gate_name, spec)
 }
 
 /// 后置门禁规格（`[stages.gates]`）：agent / command 阶段通过后评估，无该配置时返回 `None`。
-/// `preset` 取预置门禁；缺省时以阶段 id 作为门禁名（仅声明 `required_files` 的轻量门禁）。
-/// `required_files` 会覆盖预设的必需文件列表。
+/// `preset` 取预置门禁；缺省时以阶段 id 作为门禁名（纯声明式规则的门禁）。声明式字段可覆盖预置规则。
 ///
 /// @author chiangyang
 fn post_gate_spec(stage: &Stage) -> Option<(String, GateSpec)> {
@@ -402,20 +403,89 @@ fn post_gate_spec(stage: &Stage) -> Option<(String, GateSpec)> {
             },
         ),
     };
-    apply_required_files_override(&mut spec, stage);
+    apply_gate_config(&mut spec, stage);
     Some((gate_name, spec))
 }
 
-/// 用 `[stages.gates].required_files` 覆盖规格的必需文件：TOML 中带 `docs/` 前缀书写，
-/// 而门禁评估以 docs 目录为基准，故去掉前缀。
+/// 规范化门禁规则里的文档路径：TOML 中带 `docs/` 前缀书写，而门禁评估以 docs 目录为基准，故去掉前缀。
 ///
 /// @author chiangyang
-fn apply_required_files_override(spec: &mut GateSpec, stage: &Stage) {
-    if let Some(files) = stage.gates.as_ref().and_then(|g| g.required_files.as_ref()) {
-        spec.required_files = files
+fn normalize_doc_path(p: &str) -> String {
+    p.trim().trim_start_matches("docs/").to_string()
+}
+
+/// 把 `[stages.gates]` 的声明式字段（与 `gate::spec::GateSpec` 对应）叠加到门禁规格上；
+/// preset 已给出的规则组可被这些字段整组覆盖。
+///
+/// @author chiangyang
+fn apply_gate_config(spec: &mut GateSpec, stage: &Stage) {
+    let Some(cfg) = stage.gates.as_ref() else {
+        return;
+    };
+    if let Some(files) = &cfg.required_files {
+        spec.required_files = files.iter().map(|f| normalize_doc_path(f)).collect();
+    }
+    if let Some(rules) = &cfg.required_headings {
+        spec.required_headings = rules
             .iter()
-            .map(|f| f.trim_start_matches("docs/").to_string())
+            .map(|r| {
+                let mut r = r.clone();
+                r.file = normalize_doc_path(&r.file);
+                r
+            })
             .collect();
+    }
+    if let Some(rules) = &cfg.non_empty_columns {
+        spec.non_empty_columns = rules
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r.file = normalize_doc_path(&r.file);
+                r
+            })
+            .collect();
+    }
+    if let Some(rules) = &cfg.non_empty_sections {
+        spec.non_empty_sections = rules
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r.file = normalize_doc_path(&r.file);
+                r
+            })
+            .collect();
+    }
+    if let Some(rules) = &cfg.mentions {
+        spec.mentions = rules
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r.file = normalize_doc_path(&r.file);
+                r
+            })
+            .collect();
+    }
+    if let Some(cov) = &cfg.coverage {
+        let mut c = cov.clone();
+        c.matrix_file = normalize_doc_path(&c.matrix_file);
+        if let Some(iface) = &mut c.check_interfaces {
+            iface.design_file = normalize_doc_path(&iface.design_file);
+        }
+        if let Some(tm) = &mut c.task_map_file {
+            *tm = normalize_doc_path(tm);
+        }
+        spec.coverage = Some(c);
+    }
+    if let Some(rep) = &cfg.report {
+        let mut r = rep.clone();
+        r.file = normalize_doc_path(&r.file);
+        spec.report = Some(r);
+    }
+    if let Some(file) = &cfg.unchecked_tasks_file {
+        spec.unchecked_tasks_file = Some(normalize_doc_path(file));
+    }
+    if let Some(files) = &cfg.self_check_files {
+        spec.self_check_files = files.iter().map(|f| normalize_doc_path(f)).collect();
     }
 }
 
@@ -503,6 +573,16 @@ async fn run_gate_stage(ctx: ActorContext, state: RunState, stage: Stage, attemp
     send_outcome(&ctx, outcome);
 }
 
+/// 命令阶段执行目录解析：`cwd = "project"` 取原始项目根；`"worktree"` 或缺省取运行根。
+///
+/// @author chiangyang
+fn resolve_command_cwd(cwd_cfg: Option<&str>, main_root: &Path, run_root: &Path) -> PathBuf {
+    match cwd_cfg.map(str::trim) {
+        Some("project") => main_root.to_path_buf(),
+        _ => run_root.to_path_buf(),
+    }
+}
+
 /// 命令阶段：渲染命令模板并在项目根执行，写入命令运行记录、推送输出 / 结束事件；退出码 0 为通过
 /// （若阶段声明了 `[stages.gates]` 后置门禁，再评估门禁）。
 ///
@@ -532,7 +612,8 @@ async fn run_command_stage(ctx: ActorContext, state: RunState, stage: Stage, att
             return;
         }
     };
-    let cwd = ctx.project_root.to_string_lossy().to_string();
+    let cwd_path = resolve_command_cwd(stage.cwd.as_deref(), &ctx.main_root, &ctx.project_root);
+    let cwd = cwd_path.to_string_lossy().to_string();
     // 命令未配置（渲染后为空）：仍落一条记录，并按 COMMAND_NOT_CONFIGURED 跳过而非失败
     if rendered.is_empty() {
         if let Ok(store) = ctx.handle.store.lock() {
@@ -561,7 +642,7 @@ async fn run_command_stage(ctx: ActorContext, state: RunState, stage: Stage, att
         .unwrap_or(0);
     let started = Instant::now();
     let timeout = stage.timeout_secs.unwrap_or(600);
-    match run_shell_command(&rendered, &ctx.project_root, timeout).await {
+    match run_shell_command(&rendered, &cwd_path, timeout).await {
         Ok((exit_code, text)) => {
             let duration = started.elapsed().as_millis() as i64;
             if let Ok(store) = ctx.handle.store.lock() {
@@ -1004,12 +1085,26 @@ async fn run_agent_stage(
         }
     };
 
-    // review 阶段：有未处理发现 → 进入 on_fail（回传设计）
+    // review 阶段：FINDINGS > 0 或正文含 F-n 行 → 持久化发现列表并回传 target（on_fail）
     let outcome = if stage.kind == "review" {
-        let findings = block.as_ref().and_then(|b| b.findings).unwrap_or(0);
-        if findings > 0 {
+        let declared = block.as_ref().and_then(|b| b.findings).unwrap_or(0) as usize;
+        let findings = extract_review_findings(&result.text);
+        let total = declared.max(findings.len());
+        if total > 0 {
+            if let Ok(store) = ctx.handle.store.lock() {
+                let _ = store.insert_run_event(
+                    &ctx.run_id,
+                    "review_findings",
+                    &json!({
+                        "stageId": stage.id,
+                        "attempt": attempt,
+                        "count": total,
+                        "findings": findings
+                    }),
+                );
+            }
             StageOutcome::Failed(format!(
-                "[评审发现] 未处理发现 {findings} 条，请逐条处理（修订设计并登记变更记录）"
+                "[评审发现] 未处理发现 {total} 条，请逐条处理（修订设计并登记变更记录）"
             ))
         } else {
             outcome
@@ -1026,6 +1121,30 @@ async fn run_agent_stage(
     };
     let outcome = apply_post_gate(&ctx, &state, &stage, attempt, outcome);
     send_outcome(&ctx, outcome);
+}
+
+/// 从评审输出正文提取发现表（首列 `F-数字` 的 Markdown 表行），返回 `{id, detail}` 列表；
+/// 用于持久化 `run_events{kind: review_findings}`（设计 4.4.4，评审 P2-7）。
+///
+/// @author chiangyang
+fn extract_review_findings(text: &str) -> Vec<Value> {
+    let re = regex::Regex::new(r"^F-\d+$").unwrap();
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<Value> = Vec::new();
+    for row in table_rows(text) {
+        let Some(id) = row.first().map(|s| s.trim()) else {
+            continue;
+        };
+        if !re.is_match(id) || !seen.insert(id.to_string()) {
+            continue;
+        }
+        let detail = row
+            .get(1..)
+            .map(|cells| cells.join(" | "))
+            .unwrap_or_default();
+        out.push(json!({"id": id, "detail": detail}));
+    }
+    out
 }
 
 /// 逐任务验证的命令键：取 `per_task.commands`，为空时默认 build / lint / test 三项。
@@ -1638,6 +1757,15 @@ mod tests {
             Some("03-tasks.md")
         );
         assert_eq!(spec.self_check_files, vec!["03-tasks.md".to_string()]);
+        // test 阶段挂 test_report preset：测试报告不得有失败用例
+        let test_stage = def.stages.iter().find(|s| s.id == "test").unwrap();
+        let (name, spec) = post_gate_spec(test_stage).expect("test 声明了后置门禁");
+        assert_eq!(name, "test_report");
+        assert!(spec
+            .report
+            .as_ref()
+            .map(|r| r.require_no_failures && !r.require_conclusion)
+            .unwrap_or(false));
         // 未声明 [stages.gates] 的阶段没有后置门禁
         let cp1 = def.stages.iter().find(|s| s.id == "cp1").unwrap();
         assert!(post_gate_spec(cp1).is_none());
@@ -1673,6 +1801,76 @@ mod tests {
         let mut empty = code.clone();
         empty.per_task.as_mut().unwrap().commands.clear();
         assert_eq!(task_command_keys(&empty).len(), 3);
+    }
+
+    #[test]
+    fn gate_config_supports_declarative_rule_fields() {
+        let def = crate::pipeline::definition::parse_definition(
+            r#"
+[meta]
+id = "m"
+name = "M"
+[[stages]]
+id = "req"
+name = "需求"
+kind = "agent"
+prompt = "p"
+outputs = ["docs/01-srs.md"]
+[stages.gates]
+required_files = ["docs/01-srs.md"]
+required_headings = [{ file = "docs/01-srs.md", keywords = ["项目概述"] }]
+non_empty_columns = [{ file = "docs/01-srs.md", id_pattern = '^FR-d+$', min_cols = 5, label = "验收标准" }]
+coverage = { matrix_file = "docs/04-test-cases.md", task_map_file = "docs/03-tasks.md" }
+self_check_files = ["docs/01-srs.md"]
+"#,
+        )
+        .unwrap();
+        let stage = &def.stages[0];
+        let (name, spec) = post_gate_spec(stage).unwrap();
+        assert_eq!(name, "req");
+        assert_eq!(spec.required_files, vec!["01-srs.md".to_string()]);
+        assert_eq!(spec.required_headings.len(), 1);
+        assert_eq!(spec.required_headings[0].file, "01-srs.md");
+        assert_eq!(
+            spec.required_headings[0].keywords,
+            vec!["项目概述".to_string()]
+        );
+        assert_eq!(spec.non_empty_columns.len(), 1);
+        assert_eq!(spec.non_empty_columns[0].file, "01-srs.md");
+        assert_eq!(spec.non_empty_columns[0].label, "验收标准");
+        let cov = spec.coverage.expect("coverage");
+        assert_eq!(cov.matrix_file, "04-test-cases.md");
+        assert_eq!(cov.task_map_file.as_deref(), Some("03-tasks.md"));
+        assert_eq!(spec.self_check_files, vec!["01-srs.md".to_string()]);
+    }
+
+    #[test]
+    fn resolve_command_cwd_uses_project_or_run_root() {
+        let main = Path::new("/main");
+        let run = Path::new("/run");
+        assert_eq!(
+            resolve_command_cwd(Some("project"), main, run),
+            main.to_path_buf()
+        );
+        assert_eq!(
+            resolve_command_cwd(Some("worktree"), main, run),
+            run.to_path_buf()
+        );
+        assert_eq!(resolve_command_cwd(None, main, run), run.to_path_buf());
+        assert_eq!(
+            resolve_command_cwd(Some("unknown"), main, run),
+            run.to_path_buf()
+        );
+    }
+
+    #[test]
+    fn extract_review_findings_reads_f_rows_from_markdown_table() {
+        let text = "说明\n| 编号 | 问题 | 建议 |\n|---|---|---|\n| F-1 | 接口矛盾 | 修订 |\n| F-2 | 覆盖缺口 | 补充 |\n| F-1 | 重复行 | 忽略 |\n";
+        let rows = extract_review_findings(text);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "F-1");
+        assert!(rows[0]["detail"].as_str().unwrap().contains("接口矛盾"));
+        assert_eq!(rows[1]["id"], "F-2");
     }
 
     #[test]

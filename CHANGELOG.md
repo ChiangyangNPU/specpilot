@@ -38,6 +38,7 @@
 - `start_run` 在 `useWorktree` 创建 worktree 失败时不再遗留 queued 孤儿运行记录与残留 `active_runs` 项（worktree 创建提前到落库之前）
 - 系统主题切换时 `theme = system` 的深浅模式实时跟随（监听 `prefers-color-scheme` change）；设置页切换 Agent 权限失败的提示不再复用 Skill 的 `skillError`
 - 逐任务机械验证（设计 4.4.12）补齐：任务集从 `per_task.task_file`（如 `docs/03-tasks.md`）解析并校验 `TASK_DONE` 在任务集内、未跳过未通过的任务；逐任务命令按 `per_task.commands` 执行并写入 `command_runs`（`stage_id = <阶段>#<任务>`），未配置项记 `COMMAND_NOT_CONFIGURED` 跳过而非静默；失败轮次记入 `rounds["<阶段>#<任务>"]`（独立于 on_fail 轮次，前端进度只统计 `->` 键）；超限或 `DONE` 时任务未全部通过 → `NeedsAttention(task_validation_exhausted)`；修复 `run_task_check` 把 `NEED_INPUT` / `BLOCKED` 状态块误判为 `Passed` 的问题
+- 补齐其余简化实现：review 阶段发现列表（正文 `F-n` 表行 + `FINDINGS`）持久化到 `run_events{kind: review_findings}`；命令阶段支持 `cwd = "project" | "worktree"`；`[stages.gates]` 支持完整声明式规则字段（`required_headings` / `non_empty_columns` / `non_empty_sections` / `mentions` / `coverage` / `report` / `unchecked_tasks_file` / `self_check_files`，路径 `docs/` 前缀自动规范化）；新增 `test_report` 门禁 preset 并接入内置 `test` 阶段（`report.require_no_failures`，无结论行时也检查失败用例）
 - Claude 未登录（`subtype=success` 但 `is_error=true`）正确判为 `AGENT_NOT_LOGGED_IN`；Codex `turn.*` 标记不再产生 Unknown
 - 脱敏正则修复带环境前缀的键值漏遮（如 `OPENAI_API_KEY=...`）
 - 补齐 `events.rs` 事件常量/发射封装、`logging.rs` 按天轮转日志（保留 7 天）、BLOCKED 处置写回 `mark_blocked_accepted` + roundtrip 测试、`platform/proc.rs` 进程树管理（进程组/Job Object）与取消/超时测试

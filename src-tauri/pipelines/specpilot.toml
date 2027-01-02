@@ -224,6 +224,8 @@ prompt = """
 最后以状态块收尾（STATUS: DONE）。
 """
 on_fail = { target = "fix", max_rounds = 5, on_exhausted = "trip" }
+[stages.gates]
+preset = "test_report"
 
 [[stages]]
 id = "final"

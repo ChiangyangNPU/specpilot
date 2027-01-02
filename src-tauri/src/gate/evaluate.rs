@@ -337,36 +337,47 @@ pub fn evaluate(spec: &GateSpec, ctx: &GateContext) -> GateReport {
                 }
             }
 
-            // GF-6 结论与事实一致
+            // GF-6 结论与事实一致；test 阶段门禁（无 require_conclusion）则直接要求结果无失败用例
             if rep.require_no_failures {
                 let parsed = parse_results(&text);
                 let summary = parse_summary(&text);
-                let conclusion_ok = conclusion
-                    .as_deref()
-                    .map(|c| conclusion_positive(c) && conclusion_negative_marker(c).is_none())
-                    .unwrap_or(false);
-                // 失败数取「结果表」与「概要行」的较大值：任一处记有失败，就不能给出肯定结论
+                // 失败数取「结果表」与「概要行」的较大值：任一处记有失败即不通过
                 let failed = parsed
                     .failed
                     .max(summary.as_ref().map(|s| s.failed).unwrap_or(0));
-                if conclusion_ok && failed > 0 {
-                    problems.push(Problem::new(
-                        "REPORT_INCONSISTENT",
-                        json!({"failed": failed}),
-                        rep.file.clone(),
-                    ));
-                } else if let Some(s) = &summary {
-                    // 结论为肯定时，概要的三个数字还须与结果表逐项一致
-                    if conclusion_ok
-                        && (s.total != parsed.total
-                            || s.passed != parsed.passed
-                            || s.failed != parsed.failed)
-                    {
+                if !rep.require_conclusion {
+                    // 仅要求「无失败用例」（test 阶段门禁）：不要求结论行，失败数 > 0 即报
+                    if failed > 0 {
                         problems.push(Problem::new(
                             "REPORT_INCONSISTENT",
-                            json!({"failed": parsed.failed}),
+                            json!({"failed": failed}),
                             rep.file.clone(),
                         ));
+                    }
+                } else {
+                    let conclusion_ok = conclusion
+                        .as_deref()
+                        .map(|c| conclusion_positive(c) && conclusion_negative_marker(c).is_none())
+                        .unwrap_or(false);
+                    if conclusion_ok && failed > 0 {
+                        problems.push(Problem::new(
+                            "REPORT_INCONSISTENT",
+                            json!({"failed": failed}),
+                            rep.file.clone(),
+                        ));
+                    } else if let Some(s) = &summary {
+                        // 结论为肯定时，概要的三个数字还须与结果表逐项一致
+                        if conclusion_ok
+                            && (s.total != parsed.total
+                                || s.passed != parsed.passed
+                                || s.failed != parsed.failed)
+                        {
+                            problems.push(Problem::new(
+                                "REPORT_INCONSISTENT",
+                                json!({"failed": parsed.failed}),
+                                rep.file.clone(),
+                            ));
+                        }
                     }
                 }
             }
@@ -539,7 +550,8 @@ pub fn gate3_spec() -> GateSpec {
 }
 
 /// 按名称取内置门禁规格（流水线定义中的 gate preset）。
-/// 可选值：`gate1` / `gate2` / `gate3` / `gate_final` / `constitution` / `tasks` / `tasks_check`；其余返回 None。
+/// 可选值：`gate1` / `gate2` / `gate3` / `gate_final` / `constitution` / `tasks` / `tasks_check` /
+/// `test_report`；其余返回 None。
 ///
 /// @author chiangyang
 pub fn spec_for_preset(preset: &str) -> Option<GateSpec> {
@@ -573,6 +585,19 @@ pub fn spec_for_preset(preset: &str) -> Option<GateSpec> {
             id: "tasks_check".into(),
             required_files: vec!["03-tasks.md".into(), "05-dev-doc.md".into()],
             unchecked_tasks_file: Some("03-tasks.md".into()),
+            ..Default::default()
+        }),
+        // test 阶段后置门禁：测试报告不得有失败用例（设计 4.6.3 的 report：require_no_failures）
+        "test_report" => Some(GateSpec {
+            id: "test_report".into(),
+            report: Some(ReportSpec {
+                file: "06-test-report.md".into(),
+                require_conclusion: false,
+                require_no_failures: true,
+                require_blocked_handled: false,
+                readme_if_from_scratch: false,
+                require_not_tripped: false,
+            }),
             ..Default::default()
         }),
         _ => None,
