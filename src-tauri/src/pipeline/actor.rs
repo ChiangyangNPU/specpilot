@@ -20,7 +20,7 @@ use crate::agent::spawn::{build_args, prepare};
 use crate::agent::Parser;
 use crate::app_state::AppHandleState;
 use crate::gate::evaluate::{blocked_handled, spec_for_preset};
-use crate::gate::markdown::{extract_section, normalize_newlines, table_rows};
+use crate::gate::markdown::{extract_section, normalize_newlines, table_rows, task_ids};
 use crate::gate::report::DOC_BLOCKED_ACCEPTED_PREFIX;
 use crate::gate::spec::{GateContext, GateSpec};
 use crate::gitx;
@@ -1018,176 +1018,402 @@ async fn run_agent_stage(
         outcome
     };
 
+    // 逐任务阶段以 DONE 收尾：核对任务清单中每个任务都已通过验证，缺失则转为人工介入
+    let outcome = if matches!(outcome, StageOutcome::Passed) {
+        check_all_tasks_done(&ctx, &state, &stage, &stage.id).unwrap_or(outcome)
+    } else {
+        outcome
+    };
     let outcome = apply_post_gate(&ctx, &state, &stage, attempt, outcome);
     send_outcome(&ctx, outcome);
 }
 
-/// 逐任务机械验证：对刚完成的任务运行项目命令；全部通过则让 Agent 续同一会话继续下一任务；
-/// 失败则在 `per_task.max_fix_rounds` 内让 Agent 修复并再次验证（递归），超限回传阶段失败。
+/// 逐任务验证的命令键：取 `per_task.commands`，为空时默认 build / lint / test 三项。
+///
+/// @author chiangyang
+fn task_command_keys(stage: &Stage) -> Vec<String> {
+    stage
+        .per_task
+        .as_ref()
+        .map(|p| p.commands.clone())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec!["build".into(), "lint".into(), "test".into()])
+}
+
+/// 读取逐任务阶段的任务清单（`per_task.task_file`，相对项目根）：返回首列为 `T\d+` 的有序任务 ID。
+/// 无 `per_task` 或 `task_file` 为空返回 `Ok(None)`；文件不可读或任务集为空返回 `Err`。
+///
+/// @author chiangyang
+fn read_task_list(ctx: &ActorContext, stage: &Stage) -> Result<Option<Vec<String>>, String> {
+    let Some(p) = stage.per_task.as_ref() else {
+        return Ok(None);
+    };
+    let file = p.task_file.trim();
+    if file.is_empty() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(ctx.project_root.join(file))
+        .map_err(|e| format!("读取任务清单失败（{file}）：{e}"))?;
+    let ids = task_ids(&text);
+    if ids.is_empty() {
+        return Err(format!("任务清单为空：{file}"));
+    }
+    Ok(Some(ids))
+}
+
+/// 任务顺序校验（4.4.12）：报告的任务须在任务清单内，且其之前的任务都已通过验证。
+/// 返回需要回传给 agent 的反馈文本；顺序合法返回 `None`。
+///
+/// @author chiangyang
+fn task_order_feedback(
+    stage_id: &str,
+    tasks: &[String],
+    task_id: &str,
+    passed: &std::collections::HashSet<String>,
+) -> Option<String> {
+    let Some(pos) = tasks.iter().position(|t| t == task_id) else {
+        return Some(format!(
+            "任务 {task_id} 不在任务清单中（有效任务：{}）。请按任务清单中的任务 ID 报告。",
+            tasks.join("、")
+        ));
+    };
+    for t in &tasks[..pos] {
+        if !passed.contains(&format!("{stage_id}#{t}")) {
+            return Some(format!("任务 {t} 尚未通过验证，请先完成该任务。"));
+        }
+    }
+    None
+}
+
+/// 逐任务机械验证：按 `per_task.commands` 顺序执行项目命令，每条命令写入 `command_runs`
+/// （`stage_id = <阶段>#<任务>`）；未配置的命令按 X8 记录 `COMMAND_NOT_CONFIGURED` 跳过。
+/// 返回失败描述列表（空表示全部通过）。
+///
+/// @author chiangyang
+async fn run_task_commands(
+    ctx: &ActorContext,
+    stage_id: &str,
+    task_id: &str,
+    keys: &[String],
+) -> Vec<String> {
+    let task_stage = format!("{stage_id}#{task_id}");
+    let pcmds = project_commands(ctx);
+    let cwd = ctx.project_root.to_string_lossy().to_string();
+    let mut failures: Vec<String> = Vec::new();
+    for key in keys {
+        let cmd = pcmds.get(key).trim().to_string();
+        if cmd.is_empty() {
+            let mut cmd_id: i64 = 0;
+            if let Ok(store) = ctx.handle.store.lock() {
+                if let Ok(id) = store.insert_command_run(&ctx.run_id, &task_stage, "", &cwd) {
+                    let _ =
+                        store.finish_command_run(id, None, 0, Some("COMMAND_NOT_CONFIGURED"), "");
+                    cmd_id = id;
+                }
+            }
+            let _ = crate::events::emit_run(
+                &ctx.app,
+                crate::events::COMMAND_FINISHED,
+                Some(&ctx.run_id),
+                json!({"runId": ctx.run_id, "stageId": task_stage, "commandId": cmd_id, "skipped": "COMMAND_NOT_CONFIGURED", "exitCode": null, "durationMs": 0}),
+            );
+            continue;
+        }
+        let cmd_id = ctx
+            .handle
+            .store
+            .lock()
+            .ok()
+            .and_then(|s| {
+                s.insert_command_run(&ctx.run_id, &task_stage, &cmd, &cwd)
+                    .ok()
+            })
+            .unwrap_or(0);
+        let started = Instant::now();
+        match run_shell_command(&cmd, &ctx.project_root, 600).await {
+            Ok((code, text)) => {
+                let duration = started.elapsed().as_millis() as i64;
+                if let Ok(store) = ctx.handle.store.lock() {
+                    let _ =
+                        store.finish_command_run(cmd_id, Some(code as i64), duration, None, &text);
+                }
+                let _ = crate::events::emit_run(
+                    &ctx.app,
+                    crate::events::COMMAND_OUTPUT,
+                    Some(&ctx.run_id),
+                    json!({"runId": ctx.run_id, "stageId": task_stage, "commandId": cmd_id, "stream": "combined", "chunk": tail_text(&text, 4000)}),
+                );
+                let _ = crate::events::emit_run(
+                    &ctx.app,
+                    crate::events::COMMAND_FINISHED,
+                    Some(&ctx.run_id),
+                    json!({"runId": ctx.run_id, "stageId": task_stage, "commandId": cmd_id, "exitCode": code, "durationMs": duration}),
+                );
+                if code != 0 {
+                    failures.push(format!(
+                        "{key} 命令退出码 {code}\n{}",
+                        tail_text(&text, 800)
+                    ));
+                }
+            }
+            Err(e) => {
+                let duration = started.elapsed().as_millis() as i64;
+                if let Ok(store) = ctx.handle.store.lock() {
+                    let _ = store.finish_command_run(cmd_id, None, duration, None, &e);
+                }
+                let _ = crate::events::emit_run(
+                    &ctx.app,
+                    crate::events::COMMAND_FINISHED,
+                    Some(&ctx.run_id),
+                    json!({"runId": ctx.run_id, "stageId": task_stage, "commandId": cmd_id, "exitCode": null, "durationMs": duration}),
+                );
+                failures.push(format!("{key} 命令执行失败：{e}"));
+            }
+        }
+    }
+    failures
+}
+
+/// 逐任务阶段以 DONE 收尾时的核对：任务清单中的每个任务都必须已通过验证；
+/// 有缺失时记录 `task_validation_exhausted` 审计事件并返回人工介入结果，全部通过返回 `None`。
+///
+/// @author chiangyang
+fn check_all_tasks_done(
+    ctx: &ActorContext,
+    state: &RunState,
+    stage: &Stage,
+    stage_id: &str,
+) -> Option<StageOutcome> {
+    let per_task = stage.per_task.as_ref()?;
+    let file = per_task.task_file.trim();
+    if file.is_empty() {
+        return None;
+    }
+    let Ok(text) = std::fs::read_to_string(ctx.project_root.join(file)) else {
+        return None;
+    };
+    let tasks = task_ids(&text);
+    if tasks.is_empty() {
+        return None;
+    }
+    let missing: Vec<String> = tasks
+        .iter()
+        .filter(|t| !state.task_passed.contains(&format!("{stage_id}#{t}")))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    if let Ok(store) = ctx.handle.store.lock() {
+        let _ = store.insert_run_event(
+            &ctx.run_id,
+            "task_validation_exhausted",
+            &json!({"stageId": stage_id, "taskId": null, "missing": missing}),
+        );
+    }
+    Some(StageOutcome::Attention("task_validation_exhausted".into()))
+}
+
+/// 在当前 agent 阶段会话上续发一条反馈并解析回复状态块。
+/// 返回 `Ok(None)` 表示运行已取消（调用方直接返回，不发送 Outcome）。
+///
+/// @author chiangyang
+async fn continue_agent_session(
+    ctx: &ActorContext,
+    stage: &Stage,
+    state: &RunState,
+    stage_id: &str,
+    feedback: &str,
+) -> Result<Option<StageOutcome>, String> {
+    let prompt = build_prompt(ctx, stage, current_attempt(state, stage_id), Some(feedback))
+        .map_err(|e| format!("提示词渲染失败：{e}"))?;
+    let resume_sid = ctx.sessions.lock().unwrap().get(stage_id).cloned();
+    let result = spawn_and_collect(
+        ctx,
+        stage_id,
+        &prompt,
+        resume_sid.as_deref(),
+        &ctx.project_root,
+    )
+    .await?;
+    if result.cancelled {
+        return Ok(None);
+    }
+    if let Some(sid) = &result.session_id {
+        if let Ok(mut sessions) = ctx.sessions.lock() {
+            sessions.insert(stage_id.to_string(), sid.clone());
+        }
+    }
+    if let Some((code, msg)) = &result.fatal_error {
+        if code == "AGENT_NOT_LOGGED_IN" || is_auth_error(&result.stderr) {
+            return Ok(Some(StageOutcome::Failed(format!(
+                "Agent 未登录或鉴权失败：{msg}"
+            ))));
+        }
+        return Ok(Some(StageOutcome::Failed(format!(
+            "Agent 失败（{code}）：{msg}"
+        ))));
+    }
+    let outcome = match parse_status_block(&result.text) {
+        Some(b) => match b.status {
+            StatusKind::Done => StageOutcome::Passed,
+            StatusKind::TaskDone => StageOutcome::TaskDone(b.task.clone().unwrap_or_default()),
+            StatusKind::NeedInput => {
+                let qs = if b.questions.is_empty() {
+                    vec!["请提供更多信息".to_string()]
+                } else {
+                    b.questions.clone()
+                };
+                StageOutcome::NeedInput(qs)
+            }
+            StatusKind::Blocked => StageOutcome::Failed(
+                b.summary
+                    .clone()
+                    .unwrap_or_else(|| "Agent 报告 BLOCKED".to_string()),
+            ),
+        },
+        None => StageOutcome::Passed,
+    };
+    Ok(Some(outcome))
+}
+
+/// 收口一次逐任务续聊的结果：`Passed`（agent 报 DONE）需先核对全部任务已通过，再过阶段后置门禁；
+/// 其他结果（TaskDone / NeedInput / Failed）原样返回，由引擎处理。
+///
+/// @author chiangyang
+fn finalize_task_outcome(
+    ctx: &ActorContext,
+    state: &RunState,
+    stage: &Stage,
+    stage_id: &str,
+    outcome: StageOutcome,
+) -> StageOutcome {
+    match outcome {
+        StageOutcome::Passed => {
+            if let Some(attention) = check_all_tasks_done(ctx, state, stage, stage_id) {
+                attention
+            } else {
+                apply_post_gate(
+                    ctx,
+                    state,
+                    stage,
+                    current_attempt(state, stage_id),
+                    StageOutcome::Passed,
+                )
+            }
+        }
+        other => other,
+    }
+}
+
+/// 逐任务机械验证（4.4.12）：任务集来自 `per_task.task_file`；Agent 每次 `STATUS: TASK_DONE`
+/// 后校验任务顺序并在项目根执行 `per_task.commands`（记录 `command_runs`，未配置项记跳过码）。
+/// 全部通过 → 续同一会话提示继续下一任务；失败在 `max_fix_rounds` 内续聊修复，超限或 `DONE`
+/// 时仍有任务未通过 → `NeedsAttention(task_validation_exhausted)`。
 ///
 /// @author chiangyang
 async fn run_task_check(
     ctx: ActorContext,
     def: PipelineDefinition,
-    state: RunState,
+    mut state: RunState,
     stage_id: String,
     task_id: String,
 ) {
     let Some(stage) = def.stages.iter().find(|s| s.id == stage_id).cloned() else {
         return;
     };
-    let per_task = stage.per_task.clone();
-    let mut failures: Vec<String> = Vec::new();
-    // 未配置 per_task.commands 时默认跑 build / lint / test；项目未配置的命令键跳过
-    let keys: Vec<String> = per_task
-        .as_ref()
-        .map(|p| p.commands.clone())
-        .unwrap_or_else(|| vec!["build".into(), "lint".into(), "test".into()]);
-    let pcmds = project_commands(&ctx);
-    for key in &keys {
-        let cmd = pcmds.get(key).trim().to_string();
-        if cmd.is_empty() {
-            continue;
+    // 任务集：task_file 中首列为 T\d+ 的有序任务 ID
+    let task_list = match read_task_list(&ctx, &stage) {
+        Ok(v) => v,
+        Err(e) => {
+            send_outcome(&ctx, StageOutcome::Failed(e));
+            return;
         }
-        match run_shell_command(&cmd, &ctx.project_root, 600).await {
-            Ok((0, _)) => {}
-            Ok((code, out)) => {
-                failures.push(format!("{key} 命令退出码 {code}\n{}", tail_text(&out, 800)))
+    };
+    // 任务顺序校验：不在任务集或跳过了未通过的任务 → 反馈给 agent 纠正
+    if let Some(tasks) = &task_list {
+        if let Some(fb) = task_order_feedback(&stage_id, tasks, &task_id, &state.task_passed) {
+            match continue_agent_session(&ctx, &stage, &state, &stage_id, &fb).await {
+                Ok(Some(outcome)) => {
+                    let outcome = finalize_task_outcome(&ctx, &state, &stage, &stage_id, outcome);
+                    send_outcome(&ctx, outcome);
+                }
+                Ok(None) => {}
+                Err(e) => send_outcome(&ctx, StageOutcome::Failed(e)),
             }
-            Err(e) => failures.push(format!("{key} 命令执行失败：{e}")),
+            return;
         }
     }
-
-    let max_fix = per_task.as_ref().map(|p| p.max_fix_rounds).unwrap_or(2);
+    let keys = task_command_keys(&stage);
+    let failures = run_task_commands(&ctx, &stage_id, &task_id, &keys).await;
+    let max_fix = stage
+        .per_task
+        .as_ref()
+        .map(|p| p.max_fix_rounds)
+        .unwrap_or(2);
+    let round_key = format!("{stage_id}#{task_id}");
     if failures.is_empty() {
-        // 验证通过：让 Agent 继续下一任务（续同一会话）
-        let feedback = format!(
-            "[任务验证] 任务 {task_id} 已通过项目命令验证（{}）。请继续下一个任务，完成后仍以状态块收尾。",
-            if keys.is_empty() { "未配置命令，跳过".to_string() } else { keys.join("、") }
-        );
-        let prompt = match build_prompt(
-            &ctx,
-            &stage,
-            current_attempt(&state, &stage_id),
-            Some(&feedback),
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                send_outcome(&ctx, StageOutcome::Failed(format!("提示词渲染失败：{e}")));
-                return;
-            }
-        };
-        let resume_sid = ctx.sessions.lock().unwrap().get(&stage_id).cloned();
-        match spawn_and_collect(
-            &ctx,
-            &stage_id,
-            &prompt,
-            resume_sid.as_deref(),
-            &ctx.project_root,
-        )
-        .await
-        {
-            Ok(result) => {
-                if result.cancelled {
-                    return;
-                }
-                if let Some(sid) = &result.session_id {
-                    if let Ok(mut sessions) = ctx.sessions.lock() {
-                        sessions.insert(stage_id.clone(), sid.clone());
-                    }
-                }
-                let outcome = match parse_status_block(&result.text) {
-                    Some(b) if b.status == StatusKind::TaskDone => {
-                        StageOutcome::TaskDone(b.task.clone().unwrap_or_default())
-                    }
-                    _ => StageOutcome::Passed,
-                };
-                // 阶段在此收尾（Passed）时同样要过后置门禁
-                let outcome = apply_post_gate(
-                    &ctx,
-                    &state,
-                    &stage,
-                    current_attempt(&state, &stage_id),
-                    outcome,
-                );
+        // 记录任务通过：本地同步更新（供本次 DONE 校验使用），并通知引擎持久化
+        state.task_passed.insert(round_key.clone());
+        let _ = ctx.tx.send(RunCommand::TaskChecked {
+            stage_id: stage_id.clone(),
+            task_id: task_id.clone(),
+            passed: true,
+        });
+        let feedback = format!("[继续] 任务 {task_id} 验证通过，继续下一任务");
+        match continue_agent_session(&ctx, &stage, &state, &stage_id, &feedback).await {
+            Ok(Some(outcome)) => {
+                let outcome = finalize_task_outcome(&ctx, &state, &stage, &stage_id, outcome);
                 send_outcome(&ctx, outcome);
             }
+            Ok(None) => {}
             Err(e) => send_outcome(&ctx, StageOutcome::Failed(e)),
         }
     } else {
-        // 按「阶段:任务」累计失败次数；本次失败仍在上限内才允许再修复一轮
-        let key = format!("{stage_id}:{task_id}");
-        let used = {
-            let mut counts = ctx.task_fail_counts.lock().unwrap();
-            let c = counts.entry(key.clone()).or_insert(0);
-            *c += 1;
-            *c
-        };
+        // 失败轮次记在 rounds["<stage>#<task>"]（独立于 on_fail 轮次）；同步本地值供本次判断
+        let used = *state.rounds.get(&round_key).unwrap_or(&0) + 1;
+        state.rounds.insert(round_key.clone(), used);
+        let _ = ctx.tx.send(RunCommand::TaskChecked {
+            stage_id: stage_id.clone(),
+            task_id: task_id.clone(),
+            passed: false,
+        });
         if used <= max_fix {
             let feedback = format!(
-                "[任务验证失败] 任务 {task_id} 的项目命令未通过（第 {used}/{max_fix} 次）：\n{}",
+                "[修复指令] 任务 {task_id} 验证失败（第 {used}/{max_fix} 次）：\n{}",
                 failures.join("\n")
             );
-            let prompt = match build_prompt(
-                &ctx,
-                &stage,
-                current_attempt(&state, &stage_id),
-                Some(&feedback),
-            ) {
-                Ok(p) => p,
-                Err(e) => {
-                    send_outcome(&ctx, StageOutcome::Failed(format!("提示词渲染失败：{e}")));
-                    return;
+            match continue_agent_session(&ctx, &stage, &state, &stage_id, &feedback).await {
+                Ok(Some(StageOutcome::Passed)) => {
+                    // 修复后声称完成：仍须重新对同一任务执行验证，不得直接通过
+                    Box::pin(run_task_check(
+                        ctx.clone(),
+                        def.clone(),
+                        state.clone(),
+                        stage_id.clone(),
+                        task_id.clone(),
+                    ))
+                    .await;
                 }
-            };
-            let resume_sid = ctx.sessions.lock().unwrap().get(&stage_id).cloned();
-            match spawn_and_collect(
-                &ctx,
-                &stage_id,
-                &prompt,
-                resume_sid.as_deref(),
-                &ctx.project_root,
-            )
-            .await
-            {
-                Ok(result) => {
-                    if result.cancelled {
-                        return;
-                    }
-                    if let Some(sid) = &result.session_id {
-                        if let Ok(mut sessions) = ctx.sessions.lock() {
-                            sessions.insert(stage_id.clone(), sid.clone());
-                        }
-                    }
-                    let outcome = match parse_status_block(&result.text) {
-                        Some(b) if b.status == StatusKind::TaskDone => {
-                            StageOutcome::TaskDone(b.task.clone().unwrap_or_default())
-                        }
-                        _ => StageOutcome::Passed,
-                    };
-                    // 修复回合结束后仍需要再验证同一任务：直接递归调用检查
-                    if matches!(outcome, StageOutcome::Passed) {
-                        Box::pin(run_task_check(
-                            ctx.clone(),
-                            def.clone(),
-                            state.clone(),
-                            stage_id.clone(),
-                            task_id.clone(),
-                        ))
-                        .await;
-                        return;
-                    }
-                    send_outcome(&ctx, outcome);
-                }
+                Ok(Some(outcome)) => send_outcome(&ctx, outcome),
+                Ok(None) => {}
                 Err(e) => send_outcome(&ctx, StageOutcome::Failed(e)),
             }
         } else {
+            if let Ok(store) = ctx.handle.store.lock() {
+                let _ = store.insert_run_event(
+                    &ctx.run_id,
+                    "task_validation_exhausted",
+                    &json!({
+                        "stageId": stage_id, "taskId": task_id,
+                        "rounds": used - 1, "maxFixRounds": max_fix,
+                        "failures": failures
+                    }),
+                );
+            }
             send_outcome(
                 &ctx,
-                StageOutcome::Failed(format!(
-                    "逐任务验证失败上限（{max_fix}）耗尽：{task_id}\n{}",
-                    failures.join("\n")
-                )),
+                StageOutcome::Attention("task_validation_exhausted".into()),
             );
         }
     }
@@ -1415,6 +1641,38 @@ mod tests {
         // 未声明 [stages.gates] 的阶段没有后置门禁
         let cp1 = def.stages.iter().find(|s| s.id == "cp1").unwrap();
         assert!(post_gate_spec(cp1).is_none());
+    }
+
+    #[test]
+    fn task_order_feedback_checks_membership_and_order() {
+        let tasks: Vec<String> = vec!["T1".into(), "T2".into(), "T3".into()];
+        let mut passed = std::collections::HashSet::new();
+        // 未知任务：提示不在任务清单
+        let fb = task_order_feedback("code", &tasks, "T9", &passed).unwrap();
+        assert!(fb.contains("不在任务清单"));
+        // 跳过未通过的 T1 直接报 T2 → 提示 T1 尚未通过
+        let fb = task_order_feedback("code", &tasks, "T2", &passed).unwrap();
+        assert!(fb.contains("T1") && fb.contains("尚未通过验证"));
+        // T1 通过后 T2 合法
+        passed.insert("code#T1".to_string());
+        assert!(task_order_feedback("code", &tasks, "T2", &passed).is_none());
+        // 跳过 T2 报 T3 → 提示 T2 尚未通过
+        let fb = task_order_feedback("code", &tasks, "T3", &passed).unwrap();
+        assert!(fb.contains("T2"));
+    }
+
+    #[test]
+    fn task_command_keys_uses_per_task_commands_or_defaults() {
+        let def = builtin_specpilot().unwrap();
+        let code = def.stages.iter().find(|s| s.id == "code").unwrap();
+        assert_eq!(
+            task_command_keys(code),
+            vec!["build".to_string(), "lint".to_string(), "test".to_string()]
+        );
+        // commands 为空时回退默认三项（4.4.12）
+        let mut empty = code.clone();
+        empty.per_task.as_mut().unwrap().commands.clear();
+        assert_eq!(task_command_keys(&empty).len(), 3);
     }
 
     #[test]

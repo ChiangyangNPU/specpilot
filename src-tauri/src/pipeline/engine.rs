@@ -3,7 +3,7 @@
 //!
 //! @author chiangyang
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -112,6 +112,10 @@ pub struct RunState {
     pub rounds: HashMap<String, u32>,
     /// 是否已熔断；重置断路器后清零。
     pub tripped: bool,
+    /// 逐任务阶段已通过验证的任务（键 `<阶段 id>#<任务 id>`）；与 `rounds` 中同名键的失败轮次
+    /// 一起记录 4.4.12 的逐任务进度。
+    #[serde(default)]
+    pub task_passed: HashSet<String>,
     /// 各阶段已用的澄清次数。
     pub clarify_count: HashMap<String, u32>,
     /// 澄清耗尽后置位：后续门禁需校验 7.2 假设表。
@@ -145,6 +149,7 @@ impl RunState {
                 .collect(),
             rounds: HashMap::new(),
             tripped: false,
+            task_passed: HashSet::new(),
             clarify_count: HashMap::new(),
             require_assumptions: false,
             waiting: None,
@@ -176,6 +181,8 @@ pub enum StageOutcome {
     NeedInput(Vec<String>),
     /// 逐任务阶段：单个任务完成，携带任务 ID，触发机械验证。
     TaskDone(String),
+    /// 请求人工介入，载荷为 attention kind（如逐任务验证失败耗尽 / DONE 缺失任务）。
+    Attention(String),
 }
 
 /// 驱动状态机的命令（UI 操作、actor 回传结果、应用恢复等）；不适用于当前状态的命令被忽略。
@@ -204,6 +211,13 @@ pub enum RunCommand {
     Resume,
     /// 取消运行。
     Cancel,
+    /// 逐任务验证结果（4.4.12）：`passed = true` 记录该任务通过验证；`false` 把
+    /// `rounds[<阶段 id>#<任务 id>]` 加一（独立于 `->` 形式的 on_fail 轮次，不影响熔断）。
+    TaskChecked {
+        stage_id: String,
+        task_id: String,
+        passed: bool,
+    },
 }
 
 /// 状态转换要求 actor 执行的副作用；actor 逐个执行，结果再经 `RunCommand::Outcome` 回传。
@@ -467,6 +481,13 @@ pub fn transition(
             let Some(tidx) = find_index(def, &target_stage) else {
                 return (next, effects);
             };
+            // 回滚到 target 及之后的阶段：清掉这些阶段的逐任务验证进度
+            let reset_ids: HashSet<&str> =
+                def.stages[tidx..].iter().map(|s| s.id.as_str()).collect();
+            next.task_passed.retain(|key| match key.split_once('#') {
+                Some((stage, _)) => !reset_ids.contains(stage),
+                None => true,
+            });
             for stage in next.stages.iter_mut().skip(tidx) {
                 stage.status = StageStatus::Pending;
                 stage.end_status = None;
@@ -501,6 +522,19 @@ pub fn transition(
                         next.status = RunStatus::Failed;
                     }
                 }
+            }
+            return (next, effects);
+        }
+        RunCommand::TaskChecked {
+            stage_id,
+            task_id,
+            passed,
+        } => {
+            let key = format!("{stage_id}#{task_id}");
+            if passed {
+                next.task_passed.insert(key);
+            } else {
+                *next.rounds.entry(key).or_insert(0) += 1;
             }
             return (next, effects);
         }
@@ -611,6 +645,11 @@ pub fn transition(
                 stage_id: stage.id.clone(),
                 task_id,
             });
+        }
+        StageOutcome::Attention(kind) => {
+            next.stages[idx].status = StageStatus::Failed;
+            next.stages[idx].end_status = Some("FAILED".into());
+            enter_attention(&mut next, &kind, Some(stage.id.clone()));
         }
         StageOutcome::Failed(feedback) => {
             next.stages[idx].status = StageStatus::Failed;
@@ -925,6 +964,57 @@ on_fail = { target = "fix", max_rounds = 2, on_exhausted = "trip" }
         assert!(
             matches!(eff.as_slice(), [Effect::RunTaskCheck { stage_id, task_id }] if stage_id == "req" && task_id == "T1")
         );
+    }
+
+    #[test]
+    fn task_checked_records_passed_and_rounds_without_touching_on_fail_rounds() {
+        let d = mini_def();
+        let s = RunState::initial(&d, "r-1");
+        let (s, _) = transition(&s, &d, RunCommand::Start);
+        let (s, _) = transition(
+            &s,
+            &d,
+            RunCommand::TaskChecked {
+                stage_id: "req".into(),
+                task_id: "T1".into(),
+                passed: true,
+            },
+        );
+        assert!(s.task_passed.contains("req#T1"));
+        let (s, _) = transition(
+            &s,
+            &d,
+            RunCommand::TaskChecked {
+                stage_id: "req".into(),
+                task_id: "T2".into(),
+                passed: false,
+            },
+        );
+        assert_eq!(s.rounds.get("req#T2"), Some(&1));
+        // 不影响运行状态，也不产生 `->` 形式的 on_fail 轮次键
+        assert_eq!(s.status, RunStatus::Running);
+        assert!(!s.rounds.contains_key("test->fix"));
+        // 回滚到 req 会清掉该阶段的逐任务进度
+        let (s, _) = transition(&s, &d, RunCommand::Rollback("req".into()));
+        assert!(!s.task_passed.contains("req#T1"));
+        assert!(!s.task_passed.contains("req#T2"));
+    }
+
+    #[test]
+    fn attention_outcome_sets_needs_attention_kind() {
+        let d = mini_def();
+        let s = RunState::initial(&d, "r-1");
+        let (s, _) = transition(&s, &d, RunCommand::Start);
+        let (s, _) = transition(
+            &s,
+            &d,
+            RunCommand::Outcome(StageOutcome::Attention("task_validation_exhausted".into())),
+        );
+        assert_eq!(s.status, RunStatus::NeedsAttention);
+        assert!(matches!(
+            &s.waiting,
+            Some(Waiting::Attention { kind, stage_id: Some(st) }) if kind == "task_validation_exhausted" && st == "req"
+        ));
     }
 
     #[test]

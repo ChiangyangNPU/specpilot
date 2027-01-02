@@ -289,7 +289,11 @@ function BreakerPanel({ run }: { run: RunInfo }) {
       <ul>
         {failed.map((s) => (
           <li key={s.stageId}>
-            {s.name} · {Object.entries(run.rounds).map(([k, v]) => `${k} ×${v}`).join("，")}
+            {s.name} ·{" "}
+            {Object.entries(run.rounds)
+              .filter(([k]) => k.includes("->"))
+              .map(([k, v]) => `${k} ×${v}`)
+              .join("，")}
           </li>
         ))}
       </ul>
@@ -469,7 +473,11 @@ export default function PipelineView() {
               <span className={`badge status-${currentRun.status}`}>{statusLabel(currentRun.status)}</span>
               <span className="muted">
                 {t("pipeline.current")}: {currentRun.currentStageId ?? "—"} · {t("pipeline.rounds")}:{" "}
-                {Object.values(currentRun.rounds).reduce((a, b) => a + b, 0)}/{currentRun.maxFixRounds}
+                {/* 仅统计 on_fail 轮次（`from->to` 键）；逐任务失败轮次是 `stage#task` 键，独立计数 */}
+                {Object.entries(currentRun.rounds)
+                  .filter(([k]) => k.includes("->"))
+                  .reduce((a, [, v]) => a + v, 0)}
+                /{currentRun.maxFixRounds}
               </span>
               <button className="btn small" onClick={() => void cancelRun(currentRun.id)}>
                 {t("pipeline.cancel")}
